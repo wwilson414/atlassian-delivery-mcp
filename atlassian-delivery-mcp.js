@@ -4,13 +4,10 @@ const https = require('https');
 const http = require('http');
 const crypto = require('crypto');
 const jwt = require('atlassian-jwt');
-const { Server } = require('@modelcontextprotocol/sdk/server/index.js');
+const { McpServer } = require('@modelcontextprotocol/sdk/server/mcp.js');
 const { StdioServerTransport } = require('@modelcontextprotocol/sdk/server/stdio.js');
 const { StreamableHTTPServerTransport } = require('@modelcontextprotocol/sdk/server/streamableHttp.js');
-const {
-  CallToolRequestSchema,
-  ListToolsRequestSchema,
-} = require('@modelcontextprotocol/sdk/types.js');
+const { z } = require('zod');
 
 const JIRA_HOST = 'cloud-cs.atlassian.net';
 const ZEPHYR_HOST = 'prod-api.zephyr4jiracloud.com';
@@ -92,13 +89,83 @@ function assertSuccessfulResponse(response, service, pathStr) {
   );
 }
 
-async function jiraRequest(env, pathStr, method = 'GET', body = null) {
+async function atlassianRequest(env, service, pathStr, method = 'GET', body = null) {
   if (!env.JIRA_EMAIL || !env.JIRA_API_TOKEN) {
     throw new Error('Missing JIRA_EMAIL or JIRA_API_TOKEN configuration');
   }
   const auth = 'Basic ' + Buffer.from(`${env.JIRA_EMAIL}:${env.JIRA_API_TOKEN}`).toString('base64');
   const response = await httpsRequest(JIRA_HOST, pathStr, method, { Authorization: auth }, body);
-  return assertSuccessfulResponse(response, 'Jira', pathStr);
+  return assertSuccessfulResponse(response, service, pathStr);
+}
+
+async function jiraRequest(env, pathStr, method = 'GET', body = null) {
+  return atlassianRequest(env, 'Jira', pathStr, method, body);
+}
+
+async function confluenceRequest(pathStr, method = 'GET', body = null) {
+  return atlassianRequest(getEnv(), 'Confluence', pathStr, method, body);
+}
+
+async function searchConfluencePages({ cql, cursor, limit = 25 }) {
+  const query = new URLSearchParams({
+    cql: cql ? `type = page AND (${cql})` : 'type = page',
+    limit: String(limit),
+  });
+  if (cursor) query.set('cursor', cursor);
+  const response = await confluenceRequest(`/wiki/rest/api/search?${query}`);
+  if (!Array.isArray(response.body?.results)) {
+    throw new Error('Confluence search response did not contain a results array');
+  }
+  const next = response.body._links?.next;
+  let nextCursor = null;
+  if (next) {
+    nextCursor = new URL(next, `https://${JIRA_HOST}/wiki`).searchParams.get('cursor');
+    if (!nextCursor) throw new Error('Confluence search next link did not contain a cursor');
+  }
+  return { results: response.body.results, nextCursor };
+}
+
+async function getConfluencePage(pageId) {
+  const response = await confluenceRequest(`/wiki/api/v2/pages/${pageId}?body-format=storage`);
+  return response.body;
+}
+
+async function createConfluencePage({ type = 'page', spaceId, parentId, title, body, embedUrl, templateKey, locale }) {
+  const paths = {
+    page: 'pages',
+    live_doc: 'pages',
+    whiteboard: 'whiteboards',
+    database: 'databases',
+    blog: 'blogposts',
+    smart_link: 'embeds',
+    folder: 'folders',
+  };
+  const payload = {
+    spaceId,
+    ...(parentId !== undefined ? { parentId } : {}),
+    title,
+    ...(['page', 'live_doc', 'blog'].includes(type) ? {
+      status: 'current',
+      body: { representation: 'storage', value: body },
+    } : {}),
+    ...(type === 'live_doc' ? { subtype: 'live' } : {}),
+    ...(embedUrl !== undefined ? { embedUrl } : {}),
+    ...(templateKey !== undefined ? { templateKey } : {}),
+    ...(locale !== undefined ? { locale } : {}),
+  };
+  const response = await confluenceRequest(`/wiki/api/v2/${paths[type]}`, 'POST', payload);
+  return response.body;
+}
+
+async function updateConfluencePage({ pageId, title, body, version, message }) {
+  const response = await confluenceRequest(`/wiki/api/v2/pages/${pageId}`, 'PUT', {
+    id: pageId,
+    status: 'current',
+    title,
+    body: { representation: 'storage', value: body },
+    version: { number: version + 1, ...(message !== undefined ? { message } : {}) },
+  });
+  return response.body;
 }
 
 async function zephyrRequest(env, subPath, method = 'GET', body = null) {
@@ -216,8 +283,8 @@ async function resolveCycleByName(env, projectKey, cycleName, requestedVersionId
   );
 }
 
-// ── 查询 Jira 项目中的 Test 类型记录 ─────────────────────────────────────────
-async function searchJiraTestIssues(jql) {
+// ── 查询 Jira 记录 ───────────────────────────────────────────────────────────
+async function searchJiraIssues(jql, includeLabels = false) {
   const env = getEnv();
   const issues = [];
   let nextPageToken;
@@ -226,7 +293,7 @@ async function searchJiraTestIssues(jql) {
   while (true) {
     const params = {
       jql,
-      fields: 'summary,issuetype,status',
+      fields: `summary,issuetype,status${includeLabels ? ',labels' : ''}`,
       maxResults: String(pageSize),
     };
     if (nextPageToken) params.nextPageToken = nextPageToken;
@@ -244,6 +311,7 @@ async function searchJiraTestIssues(jql) {
         issueType: issue.fields?.issuetype?.name,
         summary: issue.fields?.summary,
         status: issue.fields?.status?.name,
+        ...(includeLabels ? { labels: issue.fields?.labels } : {}),
       }))
     );
 
@@ -253,7 +321,7 @@ async function searchJiraTestIssues(jql) {
       throw new Error('Jira search returned a repeated nextPageToken');
     }
     if (issues.length >= 10000) {
-      throw new Error('Jira Test search exceeded the 10000 issue safety limit');
+      throw new Error(`Jira ${includeLabels ? '' : 'Test '}search exceeded the 10000 issue safety limit`);
     }
     nextPageToken = nextToken;
   }
@@ -261,11 +329,27 @@ async function searchJiraTestIssues(jql) {
   return issues;
 }
 
+function quoteJqlValue(value) {
+  return `"${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+}
+
+async function queryJiraIssuesByFilters({ projectKey, creator, issueType, labels, match }) {
+  const clauses = [];
+  if (projectKey) clauses.push(`project = ${quoteJqlValue(projectKey)}`);
+  if (creator) clauses.push(`creator = ${creator === 'currentUser()' ? creator : quoteJqlValue(creator)}`);
+  if (issueType) clauses.push(`issuetype = ${quoteJqlValue(issueType)}`);
+  if (labels) {
+    const labelClauses = labels.map((label) => `labels = ${quoteJqlValue(label)}`);
+    clauses.push(`(${labelClauses.join(match === 'any' ? ' OR ' : ' AND ')})`);
+  }
+  return searchJiraIssues(`${clauses.join(' AND ')} ORDER BY key ASC`, true);
+}
+
 async function queryJiraTestIssues(projectKey) {
   if (!/^[A-Za-z][A-Za-z0-9_]*$/.test(projectKey)) {
     throw new Error(`Invalid Jira project key: ${projectKey}`);
   }
-  return searchJiraTestIssues(
+  return searchJiraIssues(
     `project = "${projectKey}" AND issuetype = Test ORDER BY key ASC`
   );
 }
@@ -283,14 +367,14 @@ async function queryJiraActiveSprintTests(sprintName, projectKey) {
   const jql =
     `${projectClause}sprint = "${escapedSprintName}" AND ` +
     'sprint in openSprints() AND issuetype = Test ORDER BY key ASC';
-  return searchJiraTestIssues(jql);
+  return searchJiraIssues(jql);
 }
 
 async function queryJiraStoryTestCases(storyKey) {
   if (!/^[A-Za-z][A-Za-z0-9_]*-\d+$/.test(storyKey)) {
     throw new Error(`Invalid Jira issue key: ${storyKey}`);
   }
-  return searchJiraTestIssues(
+  return searchJiraIssues(
     `issue in linkedIssues("${storyKey}") AND issuetype = Test ORDER BY key ASC`
   );
 }
@@ -369,9 +453,21 @@ function toJiraDescriptionDocument(description) {
   };
 }
 
-async function createJiraZephyrTestCase(storyKey, summary, description, testSteps) {
-  if (!/^[A-Za-z][A-Za-z0-9_]*-\d+$/.test(storyKey)) {
+async function createJiraZephyrTestCase(storyKey, summary, description, testSteps, targetProjectKey) {
+  if (
+    storyKey !== undefined &&
+    (typeof storyKey !== 'string' || !/^[A-Za-z][A-Za-z0-9_]*-\d+$/.test(storyKey))
+  ) {
     throw new Error(`Invalid Jira story key: ${storyKey}`);
+  }
+  if (
+    targetProjectKey !== undefined &&
+    (typeof targetProjectKey !== 'string' || !/^[A-Za-z][A-Za-z0-9_]*$/.test(targetProjectKey))
+  ) {
+    throw new Error(`Invalid Jira project key: ${targetProjectKey}`);
+  }
+  if (storyKey === undefined && targetProjectKey === undefined) {
+    throw new Error('projectKey is required when storyKey is not provided');
   }
   if (typeof summary !== 'string' || !summary.trim()) {
     throw new Error('summary must be a non-empty string');
@@ -398,15 +494,18 @@ async function createJiraZephyrTestCase(storyKey, summary, description, testStep
   }
 
   const env = getEnv();
-  const storyRes = await jiraRequest(
-    env,
-    `/rest/api/3/issue/${encodeURIComponent(storyKey)}?fields=issuetype,project`
-  );
-  const storyFields = storyRes.body?.fields;
-  if (storyFields?.issuetype?.name?.trim().toLowerCase() !== 'story') {
-    throw new Error(`Jira issue "${storyKey}" is not a Story`);
+  let projectKey = targetProjectKey;
+  if (storyKey !== undefined) {
+    const storyRes = await jiraRequest(
+      env,
+      `/rest/api/3/issue/${encodeURIComponent(storyKey)}?fields=issuetype,project`
+    );
+    const storyFields = storyRes.body?.fields;
+    if (storyFields?.issuetype?.name?.trim().toLowerCase() !== 'story') {
+      throw new Error(`Jira issue "${storyKey}" is not a Story`);
+    }
+    projectKey ??= storyFields.project?.key;
   }
-  const projectKey = storyFields.project?.key;
   if (!projectKey) {
     throw new Error(`Jira Story "${storyKey}" response is missing its project key`);
   }
@@ -432,16 +531,18 @@ async function createJiraZephyrTestCase(storyKey, summary, description, testStep
     throw new Error('Jira created the Test issue without returning its key and ID');
   }
 
-  let storyLink;
-  try {
-    await jiraRequest(env, '/rest/api/3/issueLink', 'POST', {
-      type: { name: 'Test Case' },
-      inwardIssue: { key: issueKey },
-      outwardIssue: { key: storyKey },
-    });
-    storyLink = { success: true };
-  } catch (error) {
-    storyLink = { success: false, error: error.message };
+  let storyLink = null;
+  if (storyKey !== undefined) {
+    try {
+      await jiraRequest(env, '/rest/api/3/issueLink', 'POST', {
+        type: { name: 'Test Case' },
+        inwardIssue: { key: issueKey },
+        outwardIssue: { key: storyKey },
+      });
+      storyLink = { success: true };
+    } catch (error) {
+      storyLink = { success: false, error: error.message };
+    }
   }
 
   const steps = [];
@@ -479,7 +580,7 @@ async function createJiraZephyrTestCase(storyKey, summary, description, testStep
       stepCount: testSteps.length,
       steps,
     },
-    success: storyLink.success && steps.every((step) => step.success),
+    success: (storyLink === null || storyLink.success) && steps.every((step) => step.success),
   };
 }
 
@@ -735,6 +836,20 @@ async function updateJiraTestStatuses(issueKeys, targetStatus) {
   return results;
 }
 
+async function updateJiraLabels(issueKey, operation, labels) {
+  if (operation !== 'set' && labels.length === 0) {
+    throw new Error('labels must contain at least one label for add or remove');
+  }
+
+  const update = operation === 'set'
+    ? [{ set: labels }]
+    : labels.map((label) => ({ [operation]: label }));
+  await jiraRequest(getEnv(), `/rest/api/3/issue/${encodeURIComponent(issueKey)}`, 'PUT', {
+    update: { labels: update },
+  });
+  return { issueKey, operation, labels, success: true };
+}
+
 async function searchCycleExecutions(env, projectId, versionId, cycleId, issueId) {
   const executions = [];
   let offset = 0;
@@ -851,302 +966,270 @@ async function updateExecutions(projectKey, cycleName, issueKeys, statusLabel) {
 
 // ── MCP Server 注册 ──────────────────────────────────────────────────────────
 function createMcpServer() {
-const server = new Server(
-  { name: 'jira-zephyr-mcp-server', version: '1.0.0' },
-  { capabilities: { tools: {} } }
-);
+  const server = new McpServer({ name: 'atlassian-delivery-mcp', version: '1.0.0' });
 
-server.setRequestHandler(ListToolsRequestSchema, async () => {
-  return {
-    tools: [
-      {
-        name: 'query_jira_test_issues',
-        description: 'Query Jira issues of type Test in a project, including each issue status.',
-        inputSchema: {
-          type: 'object',
-          properties: {
-            projectKey: { type: 'string', description: 'Jira Project Key, e.g. "CTV"' },
-          },
-          required: ['projectKey'],
-        },
-      },
-      {
-        name: 'query_jira_active_sprint_tests',
-        description: 'Query Test issues in a named active Jira sprint and return their Jira statuses.',
-        inputSchema: {
-          type: 'object',
-          properties: {
-            sprintName: { type: 'string', description: 'Active Jira sprint name, e.g. "SHZ_VSE-2621"' },
-            projectKey: { type: 'string', description: 'Optional Jira Project Key, e.g. "CTV"' },
-          },
-          required: ['sprintName'],
-        },
-      },
-      {
-        name: 'query_jira_story_test_cases',
-        description: 'Query Jira Test issues linked to a story and return their Jira statuses.',
-        inputSchema: {
-          type: 'object',
-          properties: {
-            storyKey: { type: 'string', description: 'Jira story key, e.g. "CTV-41940"' },
-          },
-          required: ['storyKey'],
-        },
-      },
-      {
-        name: 'query_jira_story',
-        description: 'Query a Jira Story and its linked issues.',
-        inputSchema: {
-          type: 'object',
-          properties: {
-            storyKey: { type: 'string', description: 'Jira story key, e.g. "CTV-41940"' },
-          },
-          required: ['storyKey'],
-        },
-      },
-      {
-        name: 'create_jira_zephyr_test_case',
-        description: 'Create a Jira Test for a Story, link it to the Story, and add ordered Zephyr Squad steps. Write all Jira content in English. Use summary "[<feature/area>] <behavior being verified>"; use relevant sections such as Objective, Preconditions, or Notes in the plain-text description as needed; make each step one action with input values in data and an observable expectedResult.',
-        inputSchema: {
-          type: 'object',
-          additionalProperties: false,
-          properties: {
-            storyKey: {
-              type: 'string',
-              minLength: 1,
-              pattern: '^[A-Za-z][A-Za-z0-9_]*-\\d+$',
-              description: 'Existing Jira Story key, e.g. "CTV-41940"',
-            },
-            summary: {
-              type: 'string',
-              minLength: 1,
-              description: 'Use the format "[<feature/area>] <behavior being verified>", e.g. "[Search] Verify filtering by keyword"',
-            },
-            description: {
-              type: 'string',
-              minLength: 1,
-              description: 'Plain-text description; optionally use relevant labeled sections such as Objective, Preconditions, and Notes. Omit sections that do not apply. Separate lines become Jira paragraphs.',
-            },
-            testSteps: {
-              type: 'array',
-              minItems: 1,
-              description: 'Zephyr Squad steps in execution order; provide at least one step.',
-              items: {
-                type: 'object',
-                additionalProperties: false,
-                properties: {
-                  step: {
-                    type: 'string',
-                    minLength: 1,
-                    description: 'One concrete action to perform at this point in the test',
-                  },
-                  data: {
-                    type: 'string',
-                    description: 'Input data for this action; omit or use an empty string when not needed',
-                  },
-                  expectedResult: {
-                    type: 'string',
-                    minLength: 1,
-                    description: 'Observable result expected after performing the action',
-                  },
-                },
-                required: ['step', 'expectedResult'],
-              },
-            },
-          },
-          required: ['storyKey', 'summary', 'description', 'testSteps'],
-        },
-      },
-      {
-        name: 'query_zephyr_test_steps',
-        description: 'Query Zephyr Squad test steps for a Jira Test issue, including their step IDs.',
-        inputSchema: {
-          type: 'object',
-          properties: {
-            issueKey: { type: 'string', description: 'Jira Test issue key, e.g. "CTV-41940"' },
-          },
-          required: ['issueKey'],
-        },
-      },
-      {
-        name: 'update_zephyr_test_step',
-        description: 'Replace an existing Zephyr Squad test step. Supply all fields because the update replaces the step content.',
-        inputSchema: {
-          type: 'object',
-          properties: {
-            issueKey: { type: 'string', description: 'Jira Test issue key, e.g. "CTV-41940"' },
-            stepId: { type: 'string', description: 'Zephyr test step ID returned by query_zephyr_test_steps' },
-            step: { type: 'string', description: 'Updated action to perform' },
-            data: { type: 'string', description: 'Updated input data; use an empty string when there is no data' },
-            expectedResult: { type: 'string', description: 'Updated expected result' },
-          },
-          required: ['issueKey', 'stepId', 'step', 'data', 'expectedResult'],
-        },
-      },
-      {
-        name: 'delete_zephyr_test_step',
-        description: 'Delete an existing Zephyr Squad test step from a Jira Test issue.',
-        inputSchema: {
-          type: 'object',
-          properties: {
-            issueKey: { type: 'string', description: 'Jira Test issue key, e.g. "CTV-41940"' },
-            stepId: { type: 'string', description: 'Zephyr test step ID returned by query_zephyr_test_steps' },
-          },
-          required: ['issueKey', 'stepId'],
-        },
-      },
-      {
-        name: 'create_zephyr_cycle_with_story_tests',
-        description: 'Create a Zephyr Squad cycle in a version and add all Test cases linked to a Jira story as unexecuted executions.',
-        inputSchema: {
-          type: 'object',
-          properties: {
-            projectKey: { type: 'string', description: 'Jira Project Key, e.g. "CTV"' },
-            versionId: { type: 'string', description: 'Jira version ID for the new cycle, e.g. "30087"' },
-            cycleName: { type: 'string', description: 'Name for the new Zephyr cycle' },
-            storyKey: { type: 'string', description: 'Story key whose linked Test cases should be added' },
-          },
-          required: ['projectKey', 'versionId', 'cycleName', 'storyKey'],
-        },
-      },
-      {
-        name: 'update_jira_test_status',
-        description: 'Transition Jira issues of type Test to a target status available in their workflow.',
-        inputSchema: {
-          type: 'object',
-          properties: {
-            issueKeys: {
-              type: 'array',
-              items: { type: 'string' },
-              description: 'Jira Test issue keys, e.g. ["CTV-41328"]',
-            },
-            targetStatus: {
-              type: 'string',
-              description: 'Destination Jira workflow status, e.g. "In Progress"',
-            },
-          },
-          required: ['issueKeys', 'targetStatus'],
-        },
-      },
-      {
-        name: 'query_zephyr_executions',
-        description: 'Query test case execution statuses under a Zephyr Squad cycle name, optionally restricted to a Jira version ID.',
-        inputSchema: {
-          type: 'object',
-          properties: {
-            projectKey: { type: 'string', description: 'Jira Project Key, e.g. "CTV"' },
-            cycleName: { type: 'string', description: 'Test Cycle name displayed on UI, e.g. "CTV-41311"' },
-            versionId: { type: 'string', description: 'Optional Jira version ID, e.g. "30087"' },
-          },
-          required: ['projectKey', 'cycleName'],
-        },
-      },
-      {
-        name: 'update_zephyr_executions',
-        description: 'Batch update test case execution status (pass, fail, wip, blocked, unexecuted) in a test cycle by cycle name.',
-        inputSchema: {
-          type: 'object',
-          properties: {
-            projectKey: { type: 'string', description: 'Jira Project Key, e.g. "CTV"' },
-            cycleName: { type: 'string', description: 'Test Cycle name displayed on UI, e.g. "CTV-41311"' },
-            issueKeys: {
-              type: 'array',
-              items: { type: 'string' },
-              description: 'Array of Jira issue keys, e.g. ["CTV-41328", "CTV-41330"]',
-            },
-            status: {
-              type: 'string',
-              enum: ['pass', 'fail', 'wip', 'blocked', 'unexecuted'],
-              description: 'Target execution status',
-            },
-          },
-          required: ['projectKey', 'cycleName', 'issueKeys', 'status'],
-        },
-      },
-    ],
-  };
-});
-
-server.setRequestHandler(CallToolRequestSchema, async (request) => {
-  const { name, arguments: args } = request.params;
-  try {
-    if (name === 'query_jira_test_issues') {
-      const data = await queryJiraTestIssues(args.projectKey);
-      return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
-    }
-    if (name === 'query_jira_active_sprint_tests') {
-      const data = await queryJiraActiveSprintTests(args.sprintName, args.projectKey);
-      return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
-    }
-    if (name === 'query_jira_story_test_cases') {
-      const data = await queryJiraStoryTestCases(args.storyKey);
-      return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
-    }
-    if (name === 'query_jira_story') {
-      const data = await queryJiraStory(args.storyKey);
-      return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
-    }
-    if (name === 'create_jira_zephyr_test_case') {
-      const data = await createJiraZephyrTestCase(
-        args.storyKey,
-        args.summary,
-        args.description,
-        args.testSteps
-      );
-      return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
-    }
-    if (name === 'query_zephyr_test_steps') {
-      const data = await queryZephyrTestSteps(args.issueKey);
-      return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
-    }
-    if (name === 'update_zephyr_test_step') {
-      const data = await updateZephyrTestStep(
-        args.issueKey,
-        args.stepId,
-        args.step,
-        args.data,
-        args.expectedResult
-      );
-      return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
-    }
-    if (name === 'delete_zephyr_test_step') {
-      const data = await deleteZephyrTestStep(args.issueKey, args.stepId);
-      return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
-    }
-    if (name === 'create_zephyr_cycle_with_story_tests') {
-      const data = await createZephyrCycleWithStoryTests(
-        args.projectKey,
-        args.versionId,
-        args.cycleName,
-        args.storyKey
-      );
-      return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
-    }
-    if (name === 'update_jira_test_status') {
-      const data = await updateJiraTestStatuses(args.issueKeys, args.targetStatus);
-      return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
-    }
-    if (name === 'query_zephyr_executions') {
-      const data = await queryExecutions(args.projectKey, args.cycleName, args.versionId);
-      return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
-    }
-    if (name === 'update_zephyr_executions') {
-      const data = await updateExecutions(
-        args.projectKey,
-        args.cycleName,
-        args.issueKeys,
-        args.status
-      );
-      return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
-    }
-    throw new Error(`Unknown tool: ${name}`);
-  } catch (err) {
-    return {
-      isError: true,
-      content: [{ type: 'text', text: `Error: ${err.message}` }],
-    };
+  function registerTool(name, description, inputSchema, handler) {
+    server.registerTool(name, { description, inputSchema }, async (args) => {
+      try {
+        const data = await handler(args);
+        return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
+      } catch (err) {
+        return {
+          isError: true,
+          content: [{ type: 'text', text: `Error: ${err.message}` }],
+        };
+      }
+    });
   }
-});
+
+  const confluenceId = z.string().regex(/^\d+$/);
+  registerTool(
+    'search_confluence_pages',
+    'Search Confluence pages using optional CQL conditions. Returns one page of results and a nextCursor; repeat with the same CQL and nextCursor for more.',
+    z.strictObject({
+      cql: z.string().trim().min(1).optional().describe('Optional CQL condition, e.g. space = "DOC" AND text ~ "search"'),
+      cursor: z.string().min(1).optional().describe('nextCursor from a previous search with the same CQL'),
+      limit: z.number().int().min(1).max(100).optional().describe('Maximum results per request, default 25'),
+    }),
+    searchConfluencePages
+  );
+  registerTool(
+    'get_confluence_page',
+    'Read a Confluence page by ID, including its storage-format body and current version.',
+    z.strictObject({
+      pageId: confluenceId.describe('Numeric Confluence page ID'),
+    }),
+    ({ pageId }) => getConfluencePage(pageId)
+  );
+  registerTool(
+    'create_confluence_page',
+    'Create Confluence content. Defaults to a published page; also supports live_doc, whiteboard, database, blog, smart_link, and folder. Page, live_doc, and blog require a storage-format body. Smart links require embedUrl. Blog posts cannot have a parent.',
+    z.strictObject({
+      type: z.enum(['page', 'live_doc', 'whiteboard', 'database', 'blog', 'smart_link', 'folder'])
+        .optional().describe('Content type; defaults to page'),
+      spaceId: confluenceId.describe('Numeric Confluence space ID'),
+      parentId: confluenceId.optional().describe('Optional parent content ID; not supported for blog'),
+      title: z.string().trim().min(1).describe('Content title'),
+      body: z.string().optional().describe('Required for page, live_doc, and blog; Confluence storage format, not Markdown'),
+      embedUrl: z.url().optional().describe('Required for smart_link; target URL'),
+      templateKey: z.string().trim().min(1).optional().describe('Optional whiteboard template key'),
+      locale: z.string().trim().min(1).optional().describe('Optional whiteboard template locale'),
+    }).superRefine((args, ctx) => {
+      const type = args.type ?? 'page';
+      const needsBody = ['page', 'live_doc', 'blog'].includes(type);
+      if (needsBody && args.body === undefined) {
+        ctx.addIssue({ code: 'custom', path: ['body'], message: `body is required for ${type}` });
+      } else if (!needsBody && args.body !== undefined) {
+        ctx.addIssue({ code: 'custom', path: ['body'], message: `body is not supported for ${type}` });
+      }
+      if (type === 'smart_link' && args.embedUrl === undefined) {
+        ctx.addIssue({ code: 'custom', path: ['embedUrl'], message: 'embedUrl is required for smart_link' });
+      } else if (type !== 'smart_link' && args.embedUrl !== undefined) {
+        ctx.addIssue({ code: 'custom', path: ['embedUrl'], message: `embedUrl is not supported for ${type}` });
+      }
+      if (type === 'blog' && args.parentId !== undefined) {
+        ctx.addIssue({ code: 'custom', path: ['parentId'], message: 'parentId is not supported for blog' });
+      }
+      for (const field of ['templateKey', 'locale']) {
+        if (type !== 'whiteboard' && args[field] !== undefined) {
+          ctx.addIssue({ code: 'custom', path: [field], message: `${field} is only supported for whiteboard` });
+        }
+      }
+    }).meta({
+      anyOf: [
+        { properties: { type: { const: 'page' } }, required: ['body'] },
+        { properties: { type: { enum: ['live_doc', 'blog'] } }, required: ['type', 'body'] },
+        { properties: { type: { const: 'smart_link' } }, required: ['type', 'embedUrl'] },
+        { properties: { type: { enum: ['whiteboard', 'database', 'folder'] } }, required: ['type'] },
+      ],
+    }),
+    createConfluencePage
+  );
+  registerTool(
+    'update_confluence_page',
+    'Replace a published Confluence page title and complete storage-format body. Supply the version read from get_confluence_page; stale versions fail rather than overwrite newer changes. Updating may affect an existing draft.',
+    z.strictObject({
+      pageId: confluenceId.describe('Numeric Confluence page ID'),
+      title: z.string().trim().min(1).describe('Complete page title'),
+      body: z.string().describe('Complete replacement body in Confluence storage format, not Markdown'),
+      version: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER - 1)
+        .describe('Current version.number from get_confluence_page'),
+      message: z.string().optional().describe('Optional version message'),
+    }),
+    updateConfluencePage
+  );
+
+  const labelSearchFields = {
+    labels: z.array(z.string().min(1).regex(/^\S+$/)).min(1)
+      .describe('One or more Jira labels without whitespace'),
+    match: z.enum(['all', 'any']).optional()
+      .describe('Match all labels (default) or any label'),
+    projectKey: z.string().regex(/^[A-Za-z][A-Za-z0-9_]*$/).optional()
+      .describe('Optional Jira project key, e.g. "CTV"'),
+  };
+  registerTool(
+    'query_jira_issues_by_labels',
+    'Query Jira issues of any type by labels, optionally limited to a project. Match all labels by default or any label when requested.',
+    z.strictObject(labelSearchFields),
+    queryJiraIssuesByFilters
+  );
+  registerTool(
+    'query_jira_issues_by_creator',
+    'Query issues by creator (not the reporter or assignee). Defaults to the Jira API authenticated user; optionally specify an account ID and filter by project, issue type, and labels. Results include Jira statuses and labels.',
+    z.strictObject({
+      ...labelSearchFields,
+      labels: labelSearchFields.labels.optional(),
+      creator: z.union([z.literal('currentUser()'), z.string().regex(/^[A-Za-z0-9_:-]+$/)]).optional()
+        .describe('Atlassian account ID, or currentUser() for the Jira API authenticated user (default).'),
+      issueType: z.string().trim().min(1).optional()
+        .describe('Optional Jira issue type name, e.g. "Test"'),
+    }),
+    (args) => queryJiraIssuesByFilters({ ...args, creator: args.creator ?? 'currentUser()' })
+  );
+  registerTool(
+    'query_jira_test_issues',
+    'Query Jira issues of type Test in a project, including each issue status.',
+    z.looseObject({
+      projectKey: z.string().describe('Jira Project Key, e.g. "CTV"'),
+    }),
+    ({ projectKey }) => queryJiraTestIssues(projectKey)
+  );
+  registerTool(
+    'query_jira_active_sprint_tests',
+    'Query Test issues in a named active Jira sprint and return their Jira statuses.',
+    z.looseObject({
+      sprintName: z.string().describe('Active Jira sprint name, e.g. "SHZ_VSE-2621"'),
+      projectKey: z.string().describe('Optional Jira Project Key, e.g. "CTV"').optional(),
+    }),
+    ({ sprintName, projectKey }) => queryJiraActiveSprintTests(sprintName, projectKey)
+  );
+  registerTool(
+    'query_jira_story_test_cases',
+    'Query Jira Test issues linked to a story and return their Jira statuses.',
+    z.looseObject({
+      storyKey: z.string().describe('Jira story key, e.g. "CTV-41940"'),
+    }),
+    ({ storyKey }) => queryJiraStoryTestCases(storyKey)
+  );
+  registerTool(
+    'query_jira_story',
+    'Query a Jira Story and its linked issues.',
+    z.looseObject({
+      storyKey: z.string().describe('Jira story key, e.g. "CTV-41940"'),
+    }),
+    ({ storyKey }) => queryJiraStory(storyKey)
+  );
+  registerTool(
+    'create_jira_zephyr_test_case',
+    'Create a Jira Test with ordered Zephyr Squad steps. Link it to a Story only when storyKey is supplied. Write all Jira content in English. Use relevant sections such as Objective, Preconditions, or Notes in the plain-text description as needed.',
+    z.strictObject({
+      storyKey: z.string().min(1).regex(/^[A-Za-z][A-Za-z0-9_]*-\d+$/)
+        .describe('Optional existing Jira Story key. Supply only when the Test should be linked to that Story.').optional(),
+      projectKey: z.string().min(1).regex(/^[A-Za-z][A-Za-z0-9_]*$/)
+        .describe('Target project for the new Test, e.g. "SMT". Required without storyKey; otherwise defaults to the Story project.').optional(),
+      summary: z.string().min(1)
+        .describe('Use the format "[<feature/area>] <behavior being verified>", e.g. "[Search] Verify filtering by keyword"'),
+      description: z.string().min(1)
+        .describe('Plain-text description; optionally use relevant labeled sections such as Objective, Preconditions, and Notes. Omit sections that do not apply. Separate lines become Jira paragraphs.'),
+      testSteps: z.array(z.strictObject({
+        step: z.string().min(1).describe('One concrete action to perform at this point in the test'),
+        data: z.string().describe('Input data for this action; omit or use an empty string when not needed').optional(),
+        expectedResult: z.string().min(1).describe('Observable result expected after performing the action'),
+      })).min(1).describe('Zephyr Squad steps in execution order; provide at least one step.'),
+    }).meta({
+      // The handler enforces this condition; metadata publishes it to MCP clients.
+      anyOf: [{ required: ['projectKey'] }, { required: ['storyKey'] }],
+    }),
+    ({ storyKey, summary, description, testSteps, projectKey }) =>
+      createJiraZephyrTestCase(storyKey, summary, description, testSteps, projectKey)
+  );
+  registerTool(
+    'query_zephyr_test_steps',
+    'Query Zephyr Squad test steps for a Jira Test issue, including their step IDs.',
+    z.looseObject({
+      issueKey: z.string().describe('Jira Test issue key, e.g. "CTV-41940"'),
+    }),
+    ({ issueKey }) => queryZephyrTestSteps(issueKey)
+  );
+  registerTool(
+    'update_zephyr_test_step',
+    'Replace an existing Zephyr Squad test step. Supply all fields because the update replaces the step content.',
+    z.looseObject({
+      issueKey: z.string().describe('Jira Test issue key, e.g. "CTV-41940"'),
+      stepId: z.string().describe('Zephyr test step ID returned by query_zephyr_test_steps'),
+      step: z.string().describe('Updated action to perform'),
+      data: z.string().describe('Updated input data; use an empty string when there is no data'),
+      expectedResult: z.string().describe('Updated expected result'),
+    }),
+    ({ issueKey, stepId, step, data, expectedResult }) =>
+      updateZephyrTestStep(issueKey, stepId, step, data, expectedResult)
+  );
+  registerTool(
+    'delete_zephyr_test_step',
+    'Delete an existing Zephyr Squad test step from a Jira Test issue.',
+    z.looseObject({
+      issueKey: z.string().describe('Jira Test issue key, e.g. "CTV-41940"'),
+      stepId: z.string().describe('Zephyr test step ID returned by query_zephyr_test_steps'),
+    }),
+    ({ issueKey, stepId }) => deleteZephyrTestStep(issueKey, stepId)
+  );
+  registerTool(
+    'create_zephyr_cycle_with_story_tests',
+    'Create a Zephyr Squad cycle in a version and add all Test cases linked to a Jira story as unexecuted executions.',
+    z.looseObject({
+      projectKey: z.string().describe('Jira Project Key, e.g. "CTV"'),
+      versionId: z.string().describe('Jira version ID for the new cycle, e.g. "30087"'),
+      cycleName: z.string().describe('Name for the new Zephyr cycle'),
+      storyKey: z.string().describe('Story key whose linked Test cases should be added'),
+    }),
+    ({ projectKey, versionId, cycleName, storyKey }) =>
+      createZephyrCycleWithStoryTests(projectKey, versionId, cycleName, storyKey)
+  );
+  registerTool(
+    'update_jira_test_status',
+    'Transition Jira issues of type Test to a target status available in their workflow.',
+    z.looseObject({
+      issueKeys: z.array(z.string()).describe('Jira Test issue keys, e.g. ["CTV-41328"]'),
+      targetStatus: z.string().describe('Destination Jira workflow status, e.g. "In Progress"'),
+    }),
+    ({ issueKeys, targetStatus }) => updateJiraTestStatuses(issueKeys, targetStatus)
+  );
+  registerTool(
+    'update_jira_labels',
+    'Update labels on any Jira issue. Add or remove individual labels without replacing other labels, or set the complete list; set with an empty list clears all labels.',
+    z.strictObject({
+      issueKey: z.string().regex(/^[A-Za-z][A-Za-z0-9_]*-\d+$/)
+        .describe('Jira issue key, e.g. "CTV-41328"'),
+      operation: z.enum(['add', 'remove', 'set'])
+        .describe('Add labels, remove labels, or set the complete label list'),
+      labels: z.array(z.string().min(1).regex(/^\S+$/))
+        .describe('Labels without whitespace; an empty list is allowed only for set'),
+    }),
+    ({ issueKey, operation, labels }) => updateJiraLabels(issueKey, operation, labels)
+  );
+  registerTool(
+    'query_zephyr_executions',
+    'Query test case execution statuses under a Zephyr Squad cycle name, optionally restricted to a Jira version ID.',
+    z.looseObject({
+      projectKey: z.string().describe('Jira Project Key, e.g. "CTV"'),
+      cycleName: z.string().describe('Test Cycle name displayed on UI, e.g. "CTV-41311"'),
+      versionId: z.string().describe('Optional Jira version ID, e.g. "30087"').optional(),
+    }),
+    ({ projectKey, cycleName, versionId }) => queryExecutions(projectKey, cycleName, versionId)
+  );
+  registerTool(
+    'update_zephyr_executions',
+    'Batch update test case execution status (pass, fail, wip, blocked, unexecuted) in a test cycle by cycle name.',
+    z.looseObject({
+      projectKey: z.string().describe('Jira Project Key, e.g. "CTV"'),
+      cycleName: z.string().describe('Test Cycle name displayed on UI, e.g. "CTV-41311"'),
+      issueKeys: z.array(z.string()).describe('Array of Jira issue keys, e.g. ["CTV-41328", "CTV-41330"]'),
+      // Publish canonical values while preserving the handler's case-insensitive input.
+      status: z.string().describe('Target execution status').meta({ enum: Object.keys(STATUS_MAP) }),
+    }),
+    ({ projectKey, cycleName, issueKeys, status }) =>
+      updateExecutions(projectKey, cycleName, issueKeys, status)
+  );
 
   return server;
 }

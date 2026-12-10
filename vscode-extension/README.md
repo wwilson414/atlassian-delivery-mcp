@@ -32,6 +32,8 @@ Pop-Location
 
 The generated `.vsix` file is written to this directory and is ignored by Git. To install it into the local VS Code profile, run **Extensions: Install from VSIX...** in the local VS Code window and select the generated file. Do not install it only on the SSH remote.
 
+If upgrading from a package built before the server entry point was renamed to `atlassian-delivery-mcp.js`, rebuild and reinstall the VSIX before restarting the HTTP server.
+
 ## Remote-SSH MCP endpoint
 
 Configure the remote Copilot harness to use:

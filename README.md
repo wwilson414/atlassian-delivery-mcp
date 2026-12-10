@@ -1,11 +1,12 @@
 # Zephyr Squad MCP
 
-This MCP server connects Jira Cloud and Zephyr Squad Cloud. It uses Jira REST API for Jira issues and Zephyr Squad REST API for cycles, executions, and test steps. It is for **Zephyr Squad**, not Zephyr Scale.
+This MCP server connects Jira Cloud, Confluence Cloud, and Zephyr Squad Cloud. It uses Jira REST API for Jira issues, Confluence REST API for pages, and Zephyr Squad REST API for cycles, executions, and test steps. It is for **Zephyr Squad**, not Zephyr Scale.
 
 ## Requirements
 
 - Node.js compatible with `@modelcontextprotocol/sdk` (Node.js 18+ recommended)
 - Jira Cloud access to `cloud-cs.atlassian.net`
+- Confluence Cloud access on the same host, with page and space permissions appropriate to the requested operations
 - Zephyr Squad Cloud API credentials
 
 Install dependencies:
@@ -14,9 +15,15 @@ Install dependencies:
 npm install
 ```
 
+Run the MCP integration tests with mocked Jira and Zephyr responses:
+
+```powershell
+npm test
+```
+
 ## Configuration
 
-Create a `.env` file beside `jira-zephyr-mcp-server.js`:
+Create a `.env` file beside `atlassian-delivery-mcp.js`:
 
 ```dotenv
 JIRA_EMAIL=your-jira-email
@@ -32,6 +39,8 @@ MCP_HTTP_PORT=3000
 
 The server reads `.env` automatically. Environment variables take precedence over values in `.env`. Do not commit credentials; `.env` is ignored by Git.
 
+Confluence uses the same `JIRA_EMAIL` and `JIRA_API_TOKEN` as Jira; no additional credentials are required. The account must have the necessary Confluence access and space permissions.
+
 All content written to Jira—summaries, descriptions, comments, and test steps—must be in English. The server does not translate or validate language.
 
 ## Running
@@ -39,10 +48,10 @@ All content written to Jira—summaries, descriptions, comments, and test steps�
 Run the server using stdio:
 
 ```powershell
-node jira-zephyr-mcp-server.js
+node atlassian-delivery-mcp.js
 ```
 
-Register it in the MCP host as a stdio server with `node` as the command and the absolute path to `jira-zephyr-mcp-server.js` as its argument. The MCP host should restart the server after code or configuration changes.
+Register it in the MCP host as a stdio server with `node` as the command and the absolute path to `atlassian-delivery-mcp.js` as its argument. If upgrading an existing setup, update the script path in the MCP configuration and restart the server.
 
 ### HTTP mode for Remote-SSH
 
@@ -56,7 +65,7 @@ Set `MCP_TRANSPORT` for the process and start the server:
 
 ```powershell
 $env:MCP_TRANSPORT = "http"
-node jira-zephyr-mcp-server.js
+node atlassian-delivery-mcp.js
 ```
 
 For automatic startup inside VS Code on Windows, install the companion local UI extension in [vscode-extension](./vscode-extension/README.md). It starts the HTTP server after VS Code startup and monitors/restarts it while the extension host is active. This also works with a Remote-SSH workspace because the extension runs on the UI side.
@@ -74,7 +83,7 @@ The SSH connection creates the tunnel and restores it when VS Code reconnects. T
 ```json
 {
   "mcpServers": {
-    "jira-zephyr-mcp-server": {
+    "atlassian-delivery-mcp": {
       "type": "http",
       "url": "http://127.0.0.1:18765/mcp",
       "headers": {
@@ -96,39 +105,73 @@ Add the server to your workspace's `.vscode/mcp.json` (create the file if needed
 ```json
 {
   "servers": {
-    "jira-zephyr-mcp-server": {
+    "atlassian-delivery-mcp": {
       "type": "stdio",
       "command": "node",
-      "args": ["C:\\path\\to\\zephyr\\jira-zephyr-mcp-server.js"]
+      "args": ["C:\\path\\to\\zephyr\\atlassian-delivery-mcp.js"]
     }
   }
 }
 ```
 
-Replace the example argument with the absolute path to this repository's `jira-zephyr-mcp-server.js`. In JSON, Windows path separators must be escaped as `\\`. The server loads credentials from the `.env` file beside the script, so they do not need to be added to `mcp.json`. After saving, start the server from the MCP servers view or reload the VS Code window; then select the tools when using GitHub Copilot in Agent mode.
+Replace the example argument with the absolute path to this repository's `atlassian-delivery-mcp.js`. In JSON, Windows path separators must be escaped as `\\`. The server loads credentials from the `.env` file beside the script, so they do not need to be added to `mcp.json`. After saving, start the server from the MCP servers view or reload the VS Code window; then select the tools when using GitHub Copilot in Agent mode.
 
 ## Available tools
 
 | Tool | Purpose | Required inputs |
 |---|---|---|
+| `search_confluence_pages` | Search pages using optional CQL conditions. Returns one page of results and `nextCursor`; repeat with the same CQL and cursor to fetch more. | None; optional `cql`, `cursor`, `limit` (1–100, default 25) |
+| `get_confluence_page` | Read a page's storage-format body and current version. | `pageId` |
+| `create_confluence_page` | Create a Page (default), Live Doc, Whiteboard, Database, Blog, Smart Link, or Folder. | `spaceId`, `title`; additional inputs depend on `type` (see below) |
+| `update_confluence_page` | Replace a published page's title and body using its current version. | `pageId`, `title`, `body`, `version`; optional `message` |
+| `query_jira_issues_by_labels` | List Jira issues of any type by labels, including their labels and statuses. Matches all labels by default; set `match` to `any` to match any label. Optionally filter by `projectKey`. | `labels`; optional `match`, `projectKey` |
+| `query_jira_issues_by_creator` | List issues created by the Jira API authenticated account by default, including labels and statuses. Optionally specify another account and filter by project, issue type, and labels. | None; optional `creator` (account ID or `currentUser()`), `projectKey`, `issueType`, `labels`, `match` |
 | `query_jira_test_issues` | List Jira issues of type `Test` in a project with their Jira statuses. | `projectKey` |
 | `query_jira_active_sprint_tests` | List `Test` issues in a named active sprint. | `sprintName`; optional `projectKey` |
 | `query_jira_story_test_cases` | List `Test` issues linked to a Story. | `storyKey` |
 | `query_jira_story` | Read a Story's summary, description, status, priority, assignee, and linked issues. | `storyKey` |
-| `create_jira_zephyr_test_case` | Create a Jira `Test`, link it to a Story, and create its Zephyr Squad test steps. | `storyKey`, `summary`, `description`, `testSteps` |
+| `create_jira_zephyr_test_case` | Create a Jira `Test` with Zephyr steps and optionally link it to a Story. | `summary`, `description`, `testSteps`, and at least one of `projectKey` or `storyKey` |
 | `query_zephyr_test_steps` | List a Jira Test's Zephyr steps, including their IDs. | `issueKey` |
 | `update_zephyr_test_step` | Replace an existing Zephyr step's action, data, and expected result. | `issueKey`, `stepId`, `step`, `data`, `expectedResult` |
 | `delete_zephyr_test_step` | Delete a Zephyr step from a Jira Test. | `issueKey`, `stepId` |
 | `create_zephyr_cycle_with_story_tests` | Create a cycle in a version and add all Story-linked tests as unexecuted executions. | `projectKey`, `versionId`, `cycleName`, `storyKey` |
 | `update_jira_test_status` | Transition Jira `Test` issues to a status available in their workflow. | `issueKeys`, `targetStatus` |
+| `update_jira_labels` | Add or remove labels on any Jira issue, or replace its complete label list. `set` with an empty list clears all labels. | `issueKey`, `operation` (`add`, `remove`, or `set`), `labels` |
 | `query_zephyr_executions` | List test execution statuses in a cycle. `versionId` can be supplied to narrow the lookup. | `projectKey`, `cycleName` |
 | `update_zephyr_executions` | Update executions in a cycle. | `projectKey`, `cycleName`, `issueKeys`, `status` |
 
 Zephyr execution status values are `pass`, `fail`, `wip`, `blocked`, and `unexecuted`.
 
+Confluence page and space IDs are numeric strings. A page returned by `get_confluence_page` includes its `spaceId`. Page bodies use [Confluence storage format](https://confluence.atlassian.com/doc/confluence-storage-format-790796544.html), not Markdown. Updates replace the entire title and body: first read the page and pass its `version.number` as `version`. A concurrent update causes an error; reread and reconcile before retrying. Confluence may also merge an update into an existing draft or override a significantly diverged draft.
+
+For `create_confluence_page`, omit `type` for a Page, or specify one of the following:
+
+| `type` | Additional inputs |
+| --- | --- |
+| `page` | `body` required; `parentId` optional |
+| `live_doc` | `body` required; `parentId` optional |
+| `blog` | `body` required; `parentId` not supported |
+| `whiteboard` | `parentId`, `templateKey`, and `locale` optional |
+| `database` | `parentId` optional |
+| `smart_link` | `embedUrl` required; `parentId` optional |
+| `folder` | `parentId` optional |
+
+`body` is storage-format markup; Pages, Live Docs, and Blogs are created published. Whiteboards and databases are created without content, unless a whiteboard template is specified. The search, read, and update tools remain page-specific. Slides creation is not supported because an official public creation API has not been identified. Creating each content type requires the corresponding Confluence space permissions.
+
+For example, query Tests created by the account used to authenticate Jira API requests that match the label `multiview`:
+
+```json
+{
+  "issueType": "Test",
+  "labels": ["multiview"]
+}
+```
+
+Omit `creator` or set it to `currentUser()` to use the Jira API authenticated account, which may differ from the MCP client user. Supply an Atlassian account ID to query another creator. Jira label search can match different casing; check the returned `labels` values before making a case-sensitive change.
+
 ## Tool schemas and authoring templates
 
-Every tool publishes an `inputSchema` through the MCP `tools/list` method. MCP clients and agents should use those live schemas as the machine-readable contract; the server source is the source of truth. For example, the creation tool accepts:
+Every tool publishes an `inputSchema` through the MCP `tools/list` method. The server registers tools with `McpServer.registerTool` and validates arguments with Zod and tool-specific checks. MCP clients and agents should use those live schemas as the machine-readable contract; the server source is the source of truth. For example, the creation tool accepts:
 
 ```json
 {
@@ -139,6 +182,11 @@ Every tool publishes an `inputSchema` through the MCP `tools/list` method. MCP c
       "type": "string",
       "minLength": 1,
       "pattern": "^[A-Za-z][A-Za-z0-9_]*-\\d+$"
+    },
+    "projectKey": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[A-Za-z][A-Za-z0-9_]*$"
     },
     "summary": {
       "type": "string",
@@ -163,13 +211,17 @@ Every tool publishes an `inputSchema` through the MCP `tools/list` method. MCP c
       }
     }
   },
-  "required": ["storyKey", "summary", "description", "testSteps"]
+  "required": ["summary", "description", "testSteps"],
+  "anyOf": [
+    { "required": ["projectKey"] },
+    { "required": ["storyKey"] }
+  ]
 }
 ```
 
 ### Jira Test format
 
-The creation tool sets the Jira issue type to `Test`, derives the project from the Story, and links the new issue to that Story. Supply a concise summary and a plain-text description; the server converts each description line into a Jira paragraph. The sections below are suggestions only: include or omit them as appropriate.
+The creation tool sets the Jira issue type to `Test`. Supply `projectKey` to create a Test without a Story link. Supply `storyKey` only when a Story link is requested; the Test defaults to the Story's project, or can use a different `projectKey`. Supply a concise summary and a plain-text description; the server converts each description line into a Jira paragraph. The sections below are suggestions only: include or omit them as appropriate.
 
 ```text
 Summary: [<feature or area>] <behavior being verified>
@@ -226,16 +278,16 @@ The creation tool returns Zephyr step outcomes under `zephyrTestDetails`:
 
 A Zephyr Squad test case consists of a Jira issue of type `Test` and Zephyr test-step records. The creation tool:
 
-1. Confirms the Story exists and determines its project.
+1. Resolves the target project from `projectKey`, or, if a `storyKey` is supplied, from the Story's project when `projectKey` is omitted.
 2. Creates a Jira `Test` issue with the supplied summary and description.
-3. Links the new test to the Story using the Jira `Test Case` issue-link type.
+3. If `storyKey` is supplied, links the new test to the Story using the Jira `Test Case` issue-link type.
 4. Creates each Zephyr step with `step`, optional `data`, and `expectedResult` (mapped to Zephyr's `result` field).
 
 At least one step is required. Example tool input:
 
 ```json
 {
-  "storyKey": "CTV-41931",
+  "projectKey": "CTV",
   "summary": "Verify Scaled Tile search",
   "description": "Verify that an operator can search for Scaled Tiles.",
   "testSteps": [
@@ -269,5 +321,5 @@ To delete a step, call `delete_zephyr_test_step` with the Jira Test issue key an
 Check JavaScript syntax with:
 
 ```powershell
-node --check jira-zephyr-mcp-server.js
+node --check atlassian-delivery-mcp.js
 ```

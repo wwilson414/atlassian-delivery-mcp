@@ -44,7 +44,7 @@ async function ensureServer() {
     return;
   }
 
-  const script = path.join(settings.directory, 'jira-zephyr-mcp-server.js');
+  const script = path.join(settings.directory, 'atlassian-delivery-mcp.js');
   if (!fs.existsSync(script)) {
     output.appendLine(`MCP server script not found: ${script}`);
     return;

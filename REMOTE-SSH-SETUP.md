@@ -22,7 +22,7 @@ Remote Copilot Agent
 
 Ensure the MCP project directory contains:
 
-- `jira-zephyr-mcp-server.js`
+- `atlassian-delivery-mcp.js`
 - `node_modules`
 - `.env`
 
@@ -95,7 +95,7 @@ If the Remote-SSH Copilot harness runs as `root`, the default path is `/root/.co
 ```json
 {
   "mcpServers": {
-    "jira-zephyr-mcp-server": {
+    "atlassian-delivery-mcp": {
       "type": "http",
       "url": "http://127.0.0.1:18765/mcp",
       "headers": {

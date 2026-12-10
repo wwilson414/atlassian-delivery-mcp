@@ -1,0 +1,566 @@
+const assert = require('node:assert/strict');
+const { spawn } = require('node:child_process');
+const { once } = require('node:events');
+const net = require('node:net');
+const path = require('node:path');
+const { test } = require('node:test');
+const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
+const { StdioClientTransport } = require('@modelcontextprotocol/sdk/client/stdio.js');
+const { StreamableHTTPClientTransport } = require('@modelcontextprotocol/sdk/client/streamableHttp.js');
+
+function mockHttps() {
+  const https = require('node:https');
+  const { EventEmitter } = require('node:events');
+  let createdKey;
+  let linked = false;
+
+  https.request = (options, callback) => {
+    const request = new EventEmitter();
+    const chunks = [];
+    request.write = (chunk) => chunks.push(Buffer.from(chunk));
+    request.destroy = () => {};
+    request.end = () => {
+      const url = new URL(options.path, 'https://mock.invalid');
+      const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : null;
+      let status = 200;
+      let response;
+
+      if (url.pathname.startsWith('/wiki/')) {
+        const auth = 'Basic ' + Buffer.from('test@example.invalid:test-token').toString('base64');
+        if (options.host !== 'cloud-cs.atlassian.net' || options.headers.Authorization !== auth) {
+          status = 401;
+          response = { error: 'Unexpected Confluence host or credentials' };
+        } else if (options.method === 'GET' && url.pathname === '/wiki/rest/api/search') {
+          const cql = url.searchParams.get('cql');
+          const cursor = url.searchParams.get('cursor');
+          if (cql === 'type = page AND (space = "DOC")' && url.searchParams.get('limit') === '1') {
+            response = cursor === 'next+cursor'
+              ? { results: [{ content: { id: '2', title: 'Second' } }], _links: {} }
+              : { results: [{ content: { id: '1', title: 'First' } }],
+                _links: { next: '/rest/api/search?cursor=next%2Bcursor' } };
+          } else if (cql === 'type = page') {
+            response = { results: [], _links: {} };
+          } else if (cql === 'type = page AND (bad-link)') {
+            response = { results: [], _links: { next: '/rest/api/search?limit=1' } };
+          } else {
+            status = 403;
+            response = { error: 'Search forbidden' };
+          }
+        } else if (options.method === 'GET' && url.pathname === '/wiki/api/v2/pages/1') {
+          response = url.searchParams.get('body-format') === 'storage'
+            ? { id: '1', title: 'First', version: { number: 3 },
+              body: { storage: { value: '<p>Original</p>', representation: 'storage' } } }
+            : null;
+        } else if (options.method === 'POST' && url.pathname.startsWith('/wiki/api/v2/')) {
+          const targets = {
+            '/wiki/api/v2/pages': [
+              { spaceId: '10', parentId: '1', title: 'New', status: 'current',
+                body: { representation: 'storage', value: '<p>New</p>' } },
+              { spaceId: '10', parentId: '1', title: 'Live', status: 'current',
+                body: { representation: 'storage', value: '<p>Live</p>' }, subtype: 'live' },
+            ],
+            '/wiki/api/v2/blogposts': [
+              { spaceId: '10', title: 'Blog', status: 'current',
+                body: { representation: 'storage', value: '<p>Blog</p>' } },
+            ],
+            '/wiki/api/v2/whiteboards': [
+              { spaceId: '10', parentId: '1', title: 'Board', templateKey: '2x2-prioritization', locale: 'de-DE' },
+            ],
+            '/wiki/api/v2/databases': [{ spaceId: '10', parentId: '1', title: 'Database' }],
+            '/wiki/api/v2/folders': [{ spaceId: '10', parentId: '1', title: 'Folder' }],
+            '/wiki/api/v2/embeds': [
+              { spaceId: '10', parentId: '1', title: 'Link', embedUrl: 'https://example.invalid/page' },
+            ],
+          };
+          if (body.title === 'Forbidden') {
+            status = 403;
+            response = { error: 'Creation forbidden' };
+          } else if ((targets[url.pathname] || []).some((expected) => JSON.stringify(body) === JSON.stringify(expected))) {
+            response = { id: '2', ...body, version: { number: 1 } };
+          } else {
+            status = 400;
+            response = { error: 'Unexpected create payload' };
+          }
+        } else if (options.method === 'PUT' && url.pathname === '/wiki/api/v2/pages/1') {
+          if (body.version?.number !== 4) {
+            status = 409;
+            response = { error: 'Version conflict' };
+          } else if (JSON.stringify(body) === JSON.stringify({
+            id: '1', status: 'current', title: 'Updated',
+            body: { representation: 'storage', value: '<p>Updated</p>' },
+            version: { number: 4, message: 'Update' },
+          })) {
+            response = { ...body };
+          } else {
+            status = 400;
+            response = { error: 'Unexpected update payload' };
+          }
+        } else {
+          status = 404;
+          response = { error: 'Page not found' };
+        }
+      } else if (options.method === 'GET' && url.pathname === '/rest/api/3/search/jql') {
+        const jql = url.searchParams.get('jql');
+        if (url.searchParams.get('fields') === 'summary,issuetype,status,labels') {
+          if (jql === 'project = "TST" AND (labels = "alpha" AND labels = "beta") ORDER BY key ASC') {
+            response = url.searchParams.get('nextPageToken') === 'page-2'
+              ? { issues: [{ key: 'TST-3', id: '201', fields: {
+                summary: 'Story', issuetype: { name: 'Story' }, status: { name: 'Done' }, labels: ['alpha', 'beta'],
+              } }] }
+              : { issues: [{ key: 'TST-2', id: '200', fields: {
+                summary: 'Search', issuetype: { name: 'Test' }, status: { name: 'Open' }, labels: ['alpha', 'beta'],
+              } }], nextPageToken: 'page-2' };
+          } else if (jql === '(labels = "alpha" OR labels = "quote\\"slash\\\\") ORDER BY key ASC') {
+            response = { issues: [] };
+          } else if (jql === '(labels = "error") ORDER BY key ASC') {
+            status = 403;
+            response = { error: 'Search forbidden' };
+          } else if (jql === 'creator = "712020:sample-account" ORDER BY key ASC') {
+            response = { issues: [] };
+          } else if (jql === 'creator = currentUser() ORDER BY key ASC') {
+            response = { issues: [] };
+          } else if (jql === 'creator = currentUser() AND issuetype = "Test" AND (labels = "multiview") ORDER BY key ASC') {
+            response = { issues: [{
+              key: 'TST-4',
+              id: '202',
+              fields: { summary: 'Multiview', issuetype: { name: 'Test' }, status: { name: 'Open' }, labels: ['multiview', 'Manual'] },
+            }] };
+          } else if (
+            jql === 'project = "TST" AND creator = "712020:sample-account" AND issuetype = "Test" AND (labels = "multiview" OR labels = "smoke") ORDER BY key ASC'
+          ) {
+            response = { issues: [{
+              key: 'TST-4',
+              id: '202',
+              fields: { summary: 'Multiview', issuetype: { name: 'Test' }, status: { name: 'Open' }, labels: ['multiview', 'Manual'] },
+            }] };
+          } else {
+            status = 400;
+            response = { error: `Unexpected issue search: ${jql}` };
+          }
+        } else {
+          response = {
+            issues: [{
+              key: 'TST-2',
+              id: '200',
+              fields: { summary: 'Search', issuetype: { name: 'Test' }, status: { name: 'Open' } },
+            }],
+          };
+        }
+      } else if (options.method === 'GET' && url.pathname === '/rest/api/3/issue/STY-1') {
+        response = { fields: { issuetype: { name: 'Story' }, project: { key: 'STY' } } };
+      } else if (options.method === 'GET' && /^\/rest\/api\/2\/project\/(STY|TST)$/.test(url.pathname)) {
+        response = { id: '100' };
+      } else if (options.method === 'POST' && url.pathname === '/rest/api/3/issue') {
+        createdKey = `${body.fields.project.key}-2`;
+        response = { key: createdKey, id: '200' };
+      } else if (options.method === 'POST' && url.pathname === '/rest/api/3/issueLink') {
+        if (body.inwardIssue.key !== createdKey || body.outwardIssue.key !== 'STY-1') {
+          status = 400;
+          response = { error: 'Unexpected link' };
+        } else {
+          linked = true;
+          response = {};
+        }
+      } else if (options.method === 'PUT' && url.pathname === '/rest/api/3/issue/TST-2') {
+        const validUpdates = [
+          { update: { labels: [{ add: 'new' }, { add: 'second' }] } },
+          { update: { labels: [{ remove: 'old' }] } },
+          { update: { labels: [{ set: ['replacement'] }] } },
+          { update: { labels: [{ set: [] }] } },
+        ];
+        if (validUpdates.some((expected) => JSON.stringify(expected) === JSON.stringify(body))) {
+          status = 204;
+          response = '';
+        } else {
+          status = 400;
+          response = { error: 'Unexpected labels update' };
+        }
+      } else if (options.method === 'PUT' && url.pathname === '/rest/api/3/issue/TST-404') {
+        status = 404;
+        response = { error: 'Issue not found' };
+      } else if (
+        options.method === 'POST' &&
+        url.pathname === '/connect/public/rest/api/1.0/teststep/200'
+      ) {
+        if (body.step !== 'Click' || body.data !== 'abc' || body.result !== 'Visible') {
+          status = 400;
+          response = { error: 'Unexpected step' };
+        } else {
+          response = { id: linked ? 'linked-step' : 'unlinked-step' };
+        }
+      } else {
+        status = 404;
+        response = { error: `Unexpected mock request: ${options.method} ${url.pathname}` };
+      }
+
+      const result = new EventEmitter();
+      result.statusCode = status;
+      callback(result);
+      process.nextTick(() => {
+        result.emit('data', JSON.stringify(response));
+        result.emit('end');
+      });
+    };
+    return request;
+  };
+}
+
+const serverFile = path.join(__dirname, 'atlassian-delivery-mcp.js');
+const serverScript = `(${mockHttps.toString()})(); require(${JSON.stringify(serverFile)});`;
+const testEnv = {
+  ...process.env,
+  JIRA_EMAIL: 'test@example.invalid',
+  JIRA_API_TOKEN: 'test-token',
+  USER_ACCOUNT_ID: 'test-account',
+  ZEPHYR_ACCESS_KEY: 'test-access',
+  ZEPHYR_SECRET_KEY: 'test-secret',
+};
+const createArgs = {
+  summary: '[Search] Verify results',
+  description: 'Check the search result.',
+  testSteps: [{ step: 'Click', data: 'abc', expectedResult: 'Visible' }],
+};
+
+async function call(client, name, args) {
+  const result = await client.callTool({ name, arguments: args });
+  assert.notEqual(result.isError, true, result.content?.[0]?.text);
+  return JSON.parse(result.content[0].text);
+}
+
+function checkCreateSchema(tools) {
+  const tool = tools.find((entry) => entry.name === 'create_jira_zephyr_test_case');
+  assert.ok(tool);
+  const schema = tool.inputSchema;
+  assert.deepEqual(schema.anyOf, [{ required: ['projectKey'] }, { required: ['storyKey'] }]);
+  assert.equal(schema.additionalProperties, false);
+  assert.equal(schema.properties.testSteps.items.additionalProperties, false);
+}
+
+test('stdio registers tools, validates arguments, and preserves tool behavior', async () => {
+  const client = new Client({ name: 'stdio-test', version: '1.0.0' });
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: ['-e', serverScript],
+    env: { ...testEnv, MCP_TRANSPORT: 'stdio' },
+    stderr: 'inherit',
+  });
+  try {
+    await client.connect(transport);
+    const { tools } = await client.listTools();
+    checkCreateSchema(tools);
+    const status = tools.find((tool) => tool.name === 'update_zephyr_executions');
+    assert.ok(status);
+    assert.deepEqual(status.inputSchema.properties.status.enum, ['pass', 'fail', 'wip', 'blocked', 'unexecuted']);
+
+    for (const args of [
+      { ...createArgs, projectKey: 'TST', extra: true },
+      { ...createArgs, projectKey: 'TST', testSteps: [{ ...createArgs.testSteps[0], extra: true }] },
+    ]) {
+      const result = await client.callTool({ name: 'create_jira_zephyr_test_case', arguments: args });
+      assert.equal(result.isError, true);
+      assert.match(result.content[0].text, /Input validation error.*[Uu]nrecognized/s);
+    }
+
+    const missingProject = await client.callTool({
+      name: 'create_jira_zephyr_test_case',
+      arguments: createArgs,
+    });
+    assert.equal(missingProject.isError, true);
+    assert.match(missingProject.content[0].text, /projectKey is required when storyKey is not provided/);
+
+    const uppercaseStatus = await client.callTool({
+      name: 'update_zephyr_executions',
+      arguments: { projectKey: 'TST', cycleName: '', issueKeys: [], status: 'PASS' },
+    });
+    assert.equal(uppercaseStatus.isError, true);
+    assert.match(uppercaseStatus.content[0].text, /cycleName must be a non-empty string/);
+
+    const issues = await call(client, 'query_jira_test_issues', { projectKey: 'TST', extra: true });
+    assert.deepEqual(issues, [{
+      issueKey: 'TST-2', issueId: '200', issueType: 'Test', summary: 'Search', status: 'Open',
+    }]);
+
+    const unlinked = await call(client, 'create_jira_zephyr_test_case', { ...createArgs, projectKey: 'TST' });
+    assert.equal(unlinked.issueKey, 'TST-2');
+    assert.equal(unlinked.storyLink, null);
+    assert.equal(unlinked.zephyrTestDetails.steps[0].id, 'unlinked-step');
+    assert.equal(unlinked.success, true);
+
+    const linked = await call(client, 'create_jira_zephyr_test_case', { ...createArgs, storyKey: 'STY-1' });
+    assert.equal(linked.issueKey, 'STY-2');
+    assert.deepEqual(linked.storyLink, { success: true });
+    assert.equal(linked.zephyrTestDetails.steps[0].id, 'linked-step');
+    assert.equal(linked.success, true);
+
+    const crossProject = await call(client, 'create_jira_zephyr_test_case', {
+      ...createArgs, projectKey: 'TST', storyKey: 'STY-1',
+    });
+    assert.equal(crossProject.issueKey, 'TST-2');
+    assert.equal(crossProject.success, true);
+  } finally {
+    await client.close();
+  }
+});
+
+test('Jira label search matches all or any labels and paginates results', async () => {
+  const client = new Client({ name: 'label-search-test', version: '1.0.0' });
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: ['-e', serverScript],
+    env: { ...testEnv, MCP_TRANSPORT: 'stdio' },
+    stderr: 'inherit',
+  });
+  try {
+    await client.connect(transport);
+    assert.ok((await client.listTools()).tools.find((entry) => entry.name === 'query_jira_issues_by_labels'));
+    assert.deepEqual(await call(client, 'query_jira_issues_by_labels', {
+      labels: ['alpha', 'beta'], projectKey: 'TST',
+    }), [
+      { issueKey: 'TST-2', issueId: '200', issueType: 'Test', summary: 'Search', status: 'Open', labels: ['alpha', 'beta'] },
+      { issueKey: 'TST-3', issueId: '201', issueType: 'Story', summary: 'Story', status: 'Done', labels: ['alpha', 'beta'] },
+    ]);
+    assert.deepEqual(await call(client, 'query_jira_issues_by_labels', {
+      labels: ['alpha', 'quote"slash\\'], match: 'any',
+    }), []);
+    for (const args of [
+      { labels: [] },
+      { labels: ['bad label'] },
+      { labels: ['alpha'], projectKey: 'TST" OR project = X' },
+      { labels: ['alpha'], match: 'other' },
+    ]) {
+      const result = await client.callTool({ name: 'query_jira_issues_by_labels', arguments: args });
+      assert.equal(result.isError, true);
+    }
+    const failed = await client.callTool({
+      name: 'query_jira_issues_by_labels', arguments: { labels: ['error'] },
+    });
+    assert.equal(failed.isError, true);
+    assert.match(failed.content[0].text, /HTTP 403.*Search forbidden/);
+  } finally {
+    await client.close();
+  }
+});
+
+test('Jira creator search defaults to the authenticated user and accepts an account ID', async () => {
+  const client = new Client({ name: 'creator-search-test', version: '1.0.0' });
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: ['-e', serverScript],
+    env: { ...testEnv, MCP_TRANSPORT: 'stdio' },
+    stderr: 'inherit',
+  });
+  try {
+    await client.connect(transport);
+    const name = 'query_jira_issues_by_creator';
+    const creator = '712020:sample-account';
+    assert.deepEqual(await call(client, name, {}), []);
+    assert.deepEqual(await call(client, name, { creator: 'currentUser()' }), []);
+    assert.deepEqual(await call(client, name, { issueType: 'Test', labels: ['multiview'] }), [{
+      issueKey: 'TST-4', issueId: '202', issueType: 'Test', summary: 'Multiview', status: 'Open',
+      labels: ['multiview', 'Manual'],
+    }]);
+    assert.deepEqual(await call(client, name, { creator }), []);
+    assert.deepEqual(await call(client, name, {
+      creator, projectKey: 'TST', issueType: 'Test', labels: ['multiview', 'smoke'], match: 'any',
+    }), [{
+      issueKey: 'TST-4', issueId: '202', issueType: 'Test', summary: 'Multiview', status: 'Open',
+      labels: ['multiview', 'Manual'],
+    }]);
+    for (const args of [
+      { creator: 'account" OR creator = currentUser()' },
+      { creator: '' },
+    ]) {
+      const result = await client.callTool({ name, arguments: args });
+      assert.equal(result.isError, true);
+      assert.match(result.content[0].text, /Input validation error/);
+    }
+  } finally {
+    await client.close();
+  }
+});
+
+test('Jira label tool supports explicit operations and surfaces errors', async () => {
+  const client = new Client({ name: 'labels-test', version: '1.0.0' });
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: ['-e', serverScript],
+    env: { ...testEnv, MCP_TRANSPORT: 'stdio' },
+    stderr: 'inherit',
+  });
+  try {
+    await client.connect(transport);
+    const tool = (await client.listTools()).tools.find((entry) => entry.name === 'update_jira_labels');
+    assert.ok(tool);
+    assert.deepEqual(tool.inputSchema.properties.operation.enum, ['add', 'remove', 'set']);
+
+    for (const [operation, labels] of [
+      ['add', ['new', 'second']],
+      ['remove', ['old']],
+      ['set', ['replacement']],
+      ['set', []],
+    ]) {
+      assert.deepEqual(await call(client, 'update_jira_labels', {
+        issueKey: 'TST-2', operation, labels,
+      }), { issueKey: 'TST-2', operation, labels, success: true });
+    }
+
+    for (const args of [
+      { issueKey: 'TST-2', operation: 'add', labels: [] },
+      { issueKey: 'TST-2', operation: 'remove', labels: [] },
+      { issueKey: 'TST-2', operation: 'add', labels: ['bad label'] },
+      { issueKey: 'TST-2', operation: 'other', labels: ['new'] },
+      { issueKey: 'not-an-issue', operation: 'set', labels: [] },
+    ]) {
+      const result = await client.callTool({ name: 'update_jira_labels', arguments: args });
+      assert.equal(result.isError, true);
+    }
+    const failed = await client.callTool({
+      name: 'update_jira_labels',
+      arguments: { issueKey: 'TST-404', operation: 'add', labels: ['new'] },
+    });
+    assert.equal(failed.isError, true);
+    assert.match(failed.content[0].text, /HTTP 404.*Issue not found/);
+  } finally {
+    await client.close();
+  }
+});
+
+test('Confluence tools search, read, create and version-check page updates', async () => {
+  const client = new Client({ name: 'confluence-test', version: '1.0.0' });
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: ['-e', serverScript],
+    env: { ...testEnv, MCP_TRANSPORT: 'stdio' },
+    stderr: 'inherit',
+  });
+  try {
+    await client.connect(transport);
+    const tools = (await client.listTools()).tools;
+    for (const name of ['search_confluence_pages', 'get_confluence_page', 'create_confluence_page', 'update_confluence_page']) {
+      assert.ok(tools.find((tool) => tool.name === name));
+    }
+    const first = await call(client, 'search_confluence_pages', { cql: 'space = "DOC"', limit: 1 });
+    assert.equal(first.results[0].content.id, '1');
+    assert.equal(first.nextCursor, 'next+cursor');
+    const second = await call(client, 'search_confluence_pages', {
+      cql: 'space = "DOC"', limit: 1, cursor: first.nextCursor,
+    });
+    assert.equal(second.results[0].content.id, '2');
+    assert.equal(second.nextCursor, null);
+    assert.deepEqual(await call(client, 'search_confluence_pages', {}), { results: [], nextCursor: null });
+    const page = await call(client, 'get_confluence_page', { pageId: '1' });
+    assert.equal(page.body.storage.value, '<p>Original</p>');
+    assert.equal(page.version.number, 3);
+    const created = await call(client, 'create_confluence_page', {
+      spaceId: '10', parentId: '1', title: 'New', body: '<p>New</p>',
+    });
+    assert.equal(created.id, '2');
+    assert.equal((await call(client, 'create_confluence_page', {
+      type: 'page', spaceId: '10', parentId: '1', title: 'New', body: '<p>New</p>',
+    })).id, '2');
+    for (const [type, args] of [
+      ['live_doc', { parentId: '1', title: 'Live', body: '<p>Live</p>' }],
+      ['blog', { title: 'Blog', body: '<p>Blog</p>' }],
+      ['whiteboard', { parentId: '1', title: 'Board', templateKey: '2x2-prioritization', locale: 'de-DE' }],
+      ['database', { parentId: '1', title: 'Database' }],
+      ['folder', { parentId: '1', title: 'Folder' }],
+      ['smart_link', { parentId: '1', title: 'Link', embedUrl: 'https://example.invalid/page' }],
+    ]) {
+      assert.equal((await call(client, 'create_confluence_page', { type, spaceId: '10', ...args })).id, '2');
+    }
+    const update = { pageId: '1', title: 'Updated', body: '<p>Updated</p>', version: page.version.number, message: 'Update' };
+    const updated = await call(client, 'update_confluence_page', update);
+    assert.equal(updated.version.number, 4);
+    for (const [name, args, expected] of [
+      ['search_confluence_pages', { cql: 'forbidden' }, /HTTP 403.*Search forbidden/],
+      ['search_confluence_pages', { cql: 'bad-link' }, /next link did not contain a cursor/],
+      ['get_confluence_page', { pageId: '404' }, /HTTP 404.*Page not found/],
+      ['update_confluence_page', { ...update, version: 2 }, /HTTP 409.*Version conflict/],
+      ['get_confluence_page', { pageId: '../1' }, /Input validation error/],
+      ['search_confluence_pages', { limit: 101 }, /Input validation error/],
+      ['update_confluence_page', { ...update, version: 0 }, /Input validation error/],
+      ['create_confluence_page', { spaceId: '10', title: 'Missing body' }, /body is required/],
+      ['create_confluence_page', { type: 'blog', spaceId: '10', title: 'Blog', body: '', parentId: '1' }, /parentId is not supported/],
+      ['create_confluence_page', { type: 'database', spaceId: '10', title: 'Database', body: '' }, /body is not supported/],
+      ['create_confluence_page', { type: 'smart_link', spaceId: '10', title: 'Link' }, /embedUrl is required/],
+      ['create_confluence_page', { type: 'smart_link', spaceId: '10', title: 'Link', embedUrl: 'not-a-url' }, /Input validation error/],
+      ['create_confluence_page', { type: 'folder', spaceId: '10', title: 'Folder', templateKey: 'template' }, /only supported for whiteboard/],
+      ['create_confluence_page', { type: 'slides', spaceId: '10', title: 'Slides' }, /Input validation error/],
+      ['create_confluence_page', { type: 'folder', spaceId: '10', title: 'Forbidden' }, /HTTP 403.*Creation forbidden/],
+    ]) {
+      const result = await client.callTool({ name, arguments: args });
+      assert.equal(result.isError, true);
+      assert.match(result.content[0].text, expected);
+    }
+  } finally {
+    await client.close();
+  }
+});
+
+async function availablePort() {
+  const server = net.createServer();
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  const port = server.address().port;
+  await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  return port;
+}
+
+async function waitForHealth(port, child, getStderr) {
+  const deadline = Date.now() + 10000;
+  let lastError;
+  while (Date.now() < deadline && child.exitCode === null && child.signalCode === null) {
+    if (getStderr().includes(`HTTP MCP server listening on http://127.0.0.1:${port}/mcp`)) {
+      try {
+        const response = await fetch(`http://127.0.0.1:${port}/health`);
+        if (response.ok) return;
+        lastError = new Error(`Health check returned HTTP ${response.status}`);
+      } catch (error) {
+        lastError = error;
+      }
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  throw new Error(`HTTP server failed to start: ${lastError?.message || getStderr().trim() || `exit ${child.exitCode}, signal ${child.signalCode}`}`);
+}
+
+test('HTTP transport uses the same registered tools and input validation', async () => {
+  const port = await availablePort();
+  const token = 'test-token-with-at-least-thirty-two-bytes';
+  const child = spawn(process.execPath, ['-e', serverScript], {
+    env: { ...testEnv, MCP_TRANSPORT: 'http', MCP_HTTP_PORT: String(port), MCP_HTTP_TOKEN: token },
+    stdio: ['ignore', 'ignore', 'pipe'],
+  });
+  let stderr = '';
+  child.stderr.setEncoding('utf8');
+  child.stderr.on('data', (chunk) => { stderr += chunk; });
+  const exit = once(child, 'exit');
+  const client = new Client({ name: 'http-test', version: '1.0.0' });
+  try {
+    await waitForHealth(port, child, () => stderr);
+    const endpoint = `http://127.0.0.1:${port}/mcp`;
+    assert.equal((await fetch(endpoint, { method: 'POST' })).status, 401);
+    const transport = new StreamableHTTPClientTransport(new URL(endpoint), {
+      requestInit: { headers: { Authorization: `Bearer ${token}` } },
+    });
+    await client.connect(transport);
+    checkCreateSchema((await client.listTools()).tools);
+    const invalid = await client.callTool({
+      name: 'create_jira_zephyr_test_case',
+      arguments: { ...createArgs, projectKey: 'TST', extra: true },
+    });
+    assert.equal(invalid.isError, true);
+    assert.match(invalid.content[0].text, /Input validation error.*[Uu]nrecognized/s);
+    const issues = await call(client, 'query_jira_test_issues', { projectKey: 'TST' });
+    assert.equal(issues[0].issueKey, 'TST-2');
+  } finally {
+    try {
+      await client.close();
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) child.kill();
+      await exit;
+    }
+  }
+});

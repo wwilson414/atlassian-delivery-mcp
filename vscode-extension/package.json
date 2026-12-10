@@ -35,7 +35,7 @@
           "type": "string",
           "default": "",
           "scope": "machine",
-          "description": "Absolute Windows directory containing jira-zephyr-mcp-server.js and .env."
+          "description": "Absolute Windows directory containing atlassian-delivery-mcp.js and .env."
         },
         "jiraZephyrMcpLocalHost.nodePath": {
           "type": "string",

@@ -1,10 +1,10 @@
 {
-  "name": "jira-zephyr-mcp-server",
+  "name": "atlassian-delivery-mcp",
   "version": "1.0.0",
   "description": "",
-  "main": "jira-zephyr-mcp-server.js",
+  "main": "atlassian-delivery-mcp.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "test": "node --test"
   },
   "keywords": [],
   "author": "",
@@ -12,6 +12,7 @@
   "type": "commonjs",
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
-    "atlassian-jwt": "^2.0.3"
+    "atlassian-jwt": "^2.0.3",
+    "zod": "^4.6.7"
   }
 }
