@@ -10,8 +10,11 @@ permissions:
 
 jobs:
   test:
-    name: Test (Node.js 24)
-    runs-on: ubuntu-latest
+    name: Test (Node.js 24, ${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
