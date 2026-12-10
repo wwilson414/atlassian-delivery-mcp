@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   test:
-    name: Test (Node.js 22)
+    name: Test (Node.js 24)
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
@@ -18,7 +18,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 24
       - name: Install dependencies
         run: npm install
       - name: Check JavaScript syntax
