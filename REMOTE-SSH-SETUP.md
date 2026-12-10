@@ -1,6 +1,6 @@
 # Remote-SSH Deployment and Configuration
 
-This guide explains how to keep the Jira Zephyr MCP running on Windows and let a Copilot Agent in a VS Code Remote-SSH session access it through an SSH reverse tunnel.
+This guide explains how to keep Atlassian Delivery MCP running on Windows and let a Copilot Agent in a VS Code Remote-SSH session access it through an SSH reverse tunnel.
 
 ## Architecture
 
@@ -49,10 +49,10 @@ Do not put the token in a repository, synchronized settings, or chat. If it has 
 Install the VSIX built from `vscode-extension` in the **local Windows VS Code**. Confirm that it appears under **Local - Installed**, not only under the SSH host. Set the MCP project directory in local User Settings:
 
 ```json
-"jiraZephyrMcpLocalHost.serverDirectory": "C:\\Users\\<WindowsUser>\\.copilot\\mcp\\zephyr"
+"atlassian-delivery-mcp.serverDirectory": "C:\\Users\\<WindowsUser>\\.copilot\\mcp\\zephyr"
 ```
 
-After VS Code starts, the extension starts the HTTP MCP and monitors its health. When the VS Code extension host exits, the extension stops the MCP process it started. View logs in the Output panel under **Jira Zephyr MCP Local Host**.
+After VS Code starts, the extension starts the HTTP MCP and monitors its health. When the VS Code extension host exits, the extension stops the MCP process it started. View logs in the Output panel under **Atlassian Delivery MCP**.
 
 Check local health:
 
@@ -156,7 +156,7 @@ Verify in this order:
 
 1. Windows: `http://127.0.0.1:3000/health` returns `ok`.
 2. Remote terminal: `http://127.0.0.1:18765/health` returns `ok`.
-3. Remote Copilot Agent: successfully lists and calls a Jira Zephyr MCP tool; prefer a read-only tool for the initial test.
+3. Remote Copilot Agent: successfully lists and calls an Atlassian Delivery MCP tool; prefer a read-only tool for the initial test.
 
 Common causes:
 

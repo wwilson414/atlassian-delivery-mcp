@@ -10,7 +10,7 @@ let output;
 let stopping = false;
 
 function getSettings() {
-  const config = vscode.workspace.getConfiguration('jiraZephyrMcpLocalHost');
+  const config = vscode.workspace.getConfiguration('atlassian-delivery-mcp');
   return {
     directory: config.get('serverDirectory', '').trim(),
     nodePath: config.get('nodePath', 'node').trim() || 'node',
@@ -40,7 +40,7 @@ async function ensureServer() {
   if (stopping || process.platform !== 'win32') return;
   const settings = getSettings();
   if (!settings.directory) {
-    output.appendLine('Set jiraZephyrMcpLocalHost.serverDirectory to the local MCP folder.');
+    output.appendLine('Set atlassian-delivery-mcp.serverDirectory to the local MCP folder.');
     return;
   }
 
@@ -69,7 +69,7 @@ async function ensureServer() {
   processHandle.stderr.on('data', (data) => output.append(data));
   processHandle.on('error', (error) => {
     output.appendLine(`Unable to start MCP server: ${error.message}`);
-    void vscode.window.showErrorMessage(`Jira Zephyr MCP failed to start: ${error.message}`);
+    void vscode.window.showErrorMessage(`Atlassian Delivery MCP failed to start: ${error.message}`);
   });
   processHandle.on('exit', (code, signal) => {
     output.appendLine(`MCP server exited (code=${code}, signal=${signal}).`);
@@ -78,12 +78,12 @@ async function ensureServer() {
 }
 
 function activate(context) {
-  output = vscode.window.createOutputChannel('Jira Zephyr MCP Local Host');
+  output = vscode.window.createOutputChannel('Atlassian Delivery MCP');
   context.subscriptions.push(output);
 
   context.subscriptions.push(
-    vscode.commands.registerCommand('jiraZephyrMcpLocalHost.start', () => ensureServer()),
-    vscode.commands.registerCommand('jiraZephyrMcpLocalHost.stop', () => {
+    vscode.commands.registerCommand('atlassian-delivery-mcp.start', () => ensureServer()),
+    vscode.commands.registerCommand('atlassian-delivery-mcp.stop', () => {
       stopping = true;
       if (child && child.exitCode === null) {
         child.kill();
