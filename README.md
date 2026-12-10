@@ -1,4 +1,4 @@
-# Zephyr Squad MCP
+# atlassian-delivery-mcp
 
 This MCP server connects Jira Cloud, Confluence Cloud, and Zephyr Squad Cloud. It uses Jira REST API for Jira issues, Confluence REST API for pages, and Zephyr Squad REST API for cycles, executions, and test steps. It is for **Zephyr Squad**, not Zephyr Scale.
 
