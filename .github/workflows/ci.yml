@@ -47,14 +47,21 @@ jobs:
         uses: actions/setup-node@v7
         with:
           node-version: 24
-      - name: Check release version
+      - name: Set package versions from tag
         run: |
           node <<'NODE'
-          const server = require('./package.json');
-          const extension = require('./vscode-extension/package.json');
-          if (process.env.RELEASE_TAG !== `v${server.version}` || server.version !== extension.version) {
-            throw new Error('The tag must be v<version>, matching both package.json versions.');
+          const fs = require('node:fs');
+          const tag = process.env.RELEASE_TAG;
+          if (!/^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(tag)) {
+            throw new Error(`Invalid release tag "${tag}": expected v<major>.<minor>.<patch>, e.g. v0.1.2.`);
           }
+          const version = tag.slice(1);
+          for (const file of ['package.json', 'vscode-extension/package.json']) {
+            const manifest = JSON.parse(fs.readFileSync(file, 'utf8'));
+            manifest.version = version;
+            fs.writeFileSync(file, `${JSON.stringify(manifest, null, 2)}\n`);
+          }
+          console.log(`Release package version: ${version}`);
           NODE
       - name: Stage release files
         run: |
@@ -66,6 +73,7 @@ jobs:
         working-directory: ${{ runner.temp }}/release-extension
         run: |
           npx --yes @vscode/vsce@3.7.1 package --no-dependencies --allow-missing-repository --skip-license \
+            --baseContentUrl "https://github.com/wwilson414/atlassian-delivery-mcp/blob/${RELEASE_TAG}/vscode-extension/" \
             --out "$GITHUB_WORKSPACE/dist/atlassian-delivery-mcp/vscode-extension/atlassian-delivery-mcp-${RELEASE_TAG}.vsix"
       - name: Create release ZIP
         working-directory: dist

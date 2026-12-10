@@ -25,17 +25,22 @@ npm test
 
 Pushing a version tag such as `v1.0.1` runs CI on Ubuntu and Windows, then publishes
 one `atlassian-delivery-mcp-v1.0.1.zip` attachment to a GitHub Release if both test
-jobs pass. The tag must match the version in both `package.json` and
-`vscode-extension/package.json`. Branch pushes, pull requests, and manual CI runs
-only run tests.
+jobs pass. Tags must use `v<major>.<minor>.<patch>` format, for example `v0.1.2`.
+CI sets both package versions from the tag before packaging; no manual version
+edits are needed, and these generated changes are not committed back to Git.
+Branch pushes, pull requests, and manual CI runs only run tests.
 
-After updating both versions and committing the changes:
+After committing the changes, push a new version tag:
 
 ```powershell
 git push origin HEAD
 git tag v1.0.1
 git push origin v1.0.1
 ```
+
+If a tag's release fails, commit and push any workflow fixes, then push a new
+version tag on that commit. Rerunning the old tag still uses its original
+workflow; it does not pick up fixes committed later.
 
 Releases and their attachments are public when the repository is public. The ZIP
 contains the MCP server, its dependency manifest, the HTTP startup script,
