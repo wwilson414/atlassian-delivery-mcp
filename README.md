@@ -21,6 +21,41 @@ Run the MCP integration tests with mocked Jira and Zephyr responses:
 npm test
 ```
 
+## Releases
+
+Pushing a version tag such as `v1.0.1` runs CI on Ubuntu and Windows, then publishes
+one `atlassian-delivery-mcp-v1.0.1.zip` attachment to a GitHub Release if both test
+jobs pass. The tag must match the version in both `package.json` and
+`vscode-extension/package.json`. Branch pushes, pull requests, and manual CI runs
+only run tests.
+
+After updating both versions and committing the changes:
+
+```powershell
+git push origin HEAD
+git tag v1.0.1
+git push origin v1.0.1
+```
+
+Releases and their attachments are public when the repository is public. The ZIP
+contains the MCP server, its dependency manifest, the HTTP startup script,
+documentation, and the VSIX in `vscode-extension`. It excludes `.env`,
+credentials, and `node_modules`; Node.js must be installed separately.
+
+To install a release on Windows:
+
+1. Extract the ZIP and run `npm install --omit=dev` in the extracted
+   `atlassian-delivery-mcp` directory.
+2. Create `.env` there as described in [Configuration](#configuration).
+3. Install the bundled VSIX in local VS Code and set
+   `atlassian-delivery-mcp.serverDirectory` to that extracted directory, following
+   the [extension setup](./vscode-extension/README.md).
+
+The VSIX is already built by CI. Release users do not need to clone the
+repository, run `vsce`, or build anything; `npm install --omit=dev` only installs
+the server's runtime dependencies. For Remote-SSH, continue with the
+[deployment guide](./REMOTE-SSH-SETUP.md).
+
 ## Configuration
 
 Create a `.env` file beside `atlassian-delivery-mcp.js`:

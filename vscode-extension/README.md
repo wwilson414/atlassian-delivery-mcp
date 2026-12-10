@@ -20,6 +20,13 @@ If multiple VS Code windows are open, a window that did not start the process wi
 
 ## Package and install
 
+Release users should install the prebuilt `.vsix` from the release ZIP using
+**Extensions: Install from VSIX...** in local Windows VS Code. No extension build
+is required. First follow the [release installation steps](../README.md#releases)
+to install the MCP server's runtime dependencies and configure its `.env`.
+
+The following build instructions are only for developers.
+
 Open this directory as an extension project and press F5 to test in an Extension Development Host.
 
 To build the VSIX from the repository root, run:

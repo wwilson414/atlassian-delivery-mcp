@@ -30,3 +30,49 @@ jobs:
           node --check vscode-extension/extension.js
       - name: Run tests
         run: npm test
+
+  release:
+    name: Publish release ZIP
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      RELEASE_TAG: ${{ github.ref_name }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Check release version
+        run: |
+          node <<'NODE'
+          const server = require('./package.json');
+          const extension = require('./vscode-extension/package.json');
+          if (process.env.RELEASE_TAG !== `v${server.version}` || server.version !== extension.version) {
+            throw new Error('The tag must be v<version>, matching both package.json versions.');
+          }
+          NODE
+      - name: Stage release files
+        run: |
+          mkdir -p dist/atlassian-delivery-mcp/vscode-extension "$RUNNER_TEMP/release-extension"
+          cp atlassian-delivery-mcp.js package.json start-http.ps1 README.md REMOTE-SSH-SETUP.md dist/atlassian-delivery-mcp/
+          cp vscode-extension/README.md dist/atlassian-delivery-mcp/vscode-extension/
+          cp vscode-extension/extension.js vscode-extension/package.json vscode-extension/README.md "$RUNNER_TEMP/release-extension/"
+      - name: Package VS Code extension
+        working-directory: ${{ runner.temp }}/release-extension
+        run: |
+          npx --yes @vscode/vsce@3.7.1 package --no-dependencies --allow-missing-repository --skip-license \
+            --out "$GITHUB_WORKSPACE/dist/atlassian-delivery-mcp/vscode-extension/atlassian-delivery-mcp-${RELEASE_TAG}.vsix"
+      - name: Create release ZIP
+        working-directory: dist
+        run: zip -r "atlassian-delivery-mcp-${RELEASE_TAG}.zip" atlassian-delivery-mcp
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$RELEASE_TAG" "dist/atlassian-delivery-mcp-${RELEASE_TAG}.zip" \
+            --verify-tag --title "$RELEASE_TAG" --generate-notes
