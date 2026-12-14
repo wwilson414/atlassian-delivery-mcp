@@ -18,6 +18,8 @@ function mockHttps() {
   ] };
   let createdKey;
   let linked = false;
+  let executionDefects = [{ id: 210, key: 'TST-10' }];
+  let emptyExecutionDefects = [];
 
   https.request = (options, callback) => {
     const request = new EventEmitter();
@@ -274,9 +276,9 @@ function mockHttps() {
           response = { error: 'Unexpected Bug update payload' };
         }
       } else if (options.method === 'GET' && /^\/rest\/api\/2\/issue\/TST-(2|9|11)$/.test(url.pathname)) {
-        response = { fields: {
+        response = { id: url.pathname.endsWith('2') ? '200' : '209', fields: {
           issuetype: { name: url.pathname.endsWith('11') ? 'Story' : url.pathname.endsWith('2') ? 'Test' : 'Bug' },
-          status: { name: 'Open' },
+          status: { name: 'Open' }, project: { id: '100' },
         } };
       } else if (options.method === 'GET' && /^\/rest\/api\/2\/issue\/TST-(2|9)\/transitions$/.test(url.pathname)) {
         response = { transitions: [{ id: '31', to: { name: 'In Progress' } }] };
@@ -305,6 +307,37 @@ function mockHttps() {
       } else if (options.method === 'PUT' && url.pathname === '/rest/api/3/issue/TST-404') {
         status = 404;
         response = { error: 'Issue not found' };
+      } else if (
+        options.method === 'GET' &&
+        /^\/connect\/public\/rest\/api\/1\.0\/execution\/exec-(1|empty|mismatch|invalid|unverified)$/.test(url.pathname)
+      ) {
+        const id = url.pathname.split('/').pop();
+        if (url.searchParams.get('issueId') !== '200' || url.searchParams.get('projectId') !== '100') {
+          status = 400;
+          response = { error: 'Unexpected execution query' };
+        } else {
+          response = { execution: { execution: {
+            id, issueId: id === 'exec-mismatch' ? 201 : 200, projectId: 100,
+            cycleId: 'cycle-1', versionId: 301,
+            defects: id === 'exec-invalid' ? null : id === 'exec-empty' ? emptyExecutionDefects : executionDefects,
+          } } };
+        }
+      } else if (
+        options.method === 'PUT' &&
+        /^\/connect\/public\/rest\/api\/1\.0\/execution\/exec-(1|empty|unverified)$/.test(url.pathname)
+      ) {
+        const id = url.pathname.split('/').pop();
+        if (!isDeepStrictEqual(body, {
+          cycleId: 'cycle-1', projectId: 100, versionId: 301, issueId: 200, id,
+          defects: id === 'exec-empty' ? [209] : [210, 209],
+        })) {
+          status = 400;
+          response = { error: 'Unexpected execution defect update' };
+        } else {
+          if (id === 'exec-1') executionDefects = [{ id: 210, key: 'TST-10' }, { id: 209, key: 'TST-9' }];
+          if (id === 'exec-empty') emptyExecutionDefects = [{ id: 209, key: 'TST-9' }];
+          response = {};
+        }
       } else if (
         options.method === 'POST' &&
         url.pathname === '/connect/public/rest/api/1.0/teststep/200'
@@ -424,6 +457,49 @@ test('stdio registers tools, validates arguments, and preserves tool behavior', 
     });
     assert.equal(crossProject.issueKey, 'TST-2');
     assert.equal(crossProject.success, true);
+  } finally {
+    await client.close();
+  }
+});
+
+test('links a Bug to one execution while preserving existing defects', async () => {
+  const client = new Client({ name: 'execution-bug-test', version: '1.0.0' });
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: ['-e', serverScript],
+    env: { ...testEnv, MCP_TRANSPORT: 'stdio' },
+    stderr: 'inherit',
+  });
+  try {
+    await client.connect(transport);
+    const args = { issueKey: 'TST-2', executionId: 'exec-1', bugKey: 'TST-9' };
+    const failedVerification = await client.callTool({
+      name: 'link_zephyr_execution_bug', arguments: { ...args, executionId: 'exec-unverified' },
+    });
+    assert.equal(failedVerification.isError, true);
+    assert.match(failedVerification.content[0].text, /could not be verified/);
+
+    assert.deepEqual(await call(client, 'link_zephyr_execution_bug', args), {
+      ...args, success: true, unchanged: false,
+    });
+    assert.deepEqual(await call(client, 'link_zephyr_execution_bug', args), {
+      ...args, success: true, unchanged: true,
+    });
+    assert.deepEqual(await call(client, 'link_zephyr_execution_bug', { ...args, executionId: 'exec-empty' }), {
+      ...args, executionId: 'exec-empty', success: true, unchanged: false,
+    });
+    for (const [changes, error] of [
+      [{ executionId: 'exec-mismatch' }, /does not belong/],
+      [{ executionId: 'exec-invalid' }, /response is invalid/],
+      [{ bugKey: 'TST-11' }, /not "Bug"/],
+      [{ executionId: '../invalid' }, /Input validation error/],
+    ]) {
+      const result = await client.callTool({
+        name: 'link_zephyr_execution_bug', arguments: { ...args, ...changes },
+      });
+      assert.equal(result.isError, true);
+      assert.match(result.content[0].text, error);
+    }
   } finally {
     await client.close();
   }

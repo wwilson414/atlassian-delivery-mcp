@@ -1048,6 +1048,59 @@ async function queryExecutions(projectKey, cycleName, versionId) {
   });
 }
 
+async function linkZephyrExecutionBug(issueKey, executionId, bugKey) {
+  const { env, issueId, projectId } = await getZephyrTestIssueDetails(issueKey);
+  const bug = await getJiraBug(bugKey);
+  const bugId = Number(bug.id);
+  if (!Number.isSafeInteger(bugId) || bugId <= 0) {
+    throw new Error(`Jira Bug "${bugKey}" response has an invalid issue ID`);
+  }
+
+  const query = buildQuery({ issueId, projectId });
+  const path = `/execution/${encodeURIComponent(executionId)}?${query}`;
+  async function readExecution() {
+    const response = await zephyrRequest(env, path);
+    const execution = response.body?.execution?.execution;
+    if (
+      !execution || String(execution.id) !== executionId ||
+      String(execution.issueId) !== String(issueId) ||
+      String(execution.projectId) !== String(projectId) ||
+      !execution.cycleId || !Number.isSafeInteger(execution.versionId) ||
+      !Array.isArray(execution.defects) ||
+      execution.defects.some((defect) => !Number.isSafeInteger(defect?.id) || defect.id <= 0)
+    ) {
+      throw new Error(`Zephyr execution "${executionId}" response is invalid or does not belong to "${issueKey}"`);
+    }
+    return execution;
+  }
+
+  const execution = await readExecution();
+  const existingIds = execution.defects.map((defect) => defect.id);
+  if (existingIds.includes(bugId)) {
+    return { issueKey, executionId, bugKey, success: true, unchanged: true };
+  }
+
+  await zephyrRequest(env, `/execution/${encodeURIComponent(executionId)}`, 'PUT', {
+    cycleId: execution.cycleId,
+    projectId: execution.projectId,
+    versionId: execution.versionId,
+    issueId: execution.issueId,
+    id: execution.id,
+    defects: [...existingIds, bugId],
+  });
+  let updated;
+  try {
+    updated = await readExecution();
+  } catch (error) {
+    throw new Error(`Zephyr execution "${executionId}" update may have succeeded, but verification failed: ${error.message}`);
+  }
+  const updatedIds = new Set(updated.defects.map((defect) => defect.id));
+  if (![...existingIds, bugId].every((id) => updatedIds.has(id))) {
+    throw new Error(`Zephyr execution "${executionId}" update could not be verified; inspect its defects before retrying`);
+  }
+  return { issueKey, executionId, bugKey, success: true, unchanged: false };
+}
+
 // ── 批量更新指定 Cycle Name 下特定 Issue 的状态 ──────────────────────────────
 async function updateExecutions(projectKey, cycleName, issueKeys, statusLabel) {
   const env = getEnv();
@@ -1420,6 +1473,17 @@ function createMcpServer() {
       versionId: z.string().describe('Optional Jira version ID, e.g. "30087"').optional(),
     }),
     ({ projectKey, cycleName, versionId }) => queryExecutions(projectKey, cycleName, versionId)
+  );
+  registerTool(
+    'link_zephyr_execution_bug',
+    'Add an existing Jira Bug to a specific Zephyr Squad execution without changing its status or step defects. Obtain executionId from query_zephyr_executions.',
+    z.strictObject({
+      issueKey: jiraIssueKey.describe('Jira Test issue key'),
+      executionId: z.string().regex(/^[A-Za-z0-9_-]+$/)
+        .describe('Specific execution ID returned by query_zephyr_executions'),
+      bugKey: jiraIssueKey.describe('Existing Jira Bug issue key'),
+    }),
+    ({ issueKey, executionId, bugKey }) => linkZephyrExecutionBug(issueKey, executionId, bugKey)
   );
   registerTool(
     'update_zephyr_executions',

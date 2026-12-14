@@ -184,9 +184,12 @@ Replace the example argument with the absolute path to this repository's `atlass
 | `update_jira_test_status` | Transition Jira `Test` issues to a status available in their workflow. | `issueKeys`, `targetStatus` |
 | `update_jira_labels` | Add or remove labels on any Jira issue, or replace its complete label list. `set` with an empty list clears all labels. | `issueKey`, `operation` (`add`, `remove`, or `set`), `labels` |
 | `query_zephyr_executions` | List test execution statuses in a cycle. `versionId` can be supplied to narrow the lookup. | `projectKey`, `cycleName` |
+| `link_zephyr_execution_bug` | Add an existing Jira Bug to one execution, preserving its other execution defects. | `issueKey`, `executionId`, `bugKey` |
 | `update_zephyr_executions` | Update executions in a cycle. | `projectKey`, `cycleName`, `issueKeys`, `status` |
 
 Zephyr execution status values are `pass`, `fail`, `wip`, `blocked`, and `unexecuted`.
+
+To link a Bug, first use `query_zephyr_executions` to find the execution ID for the desired Test and cycle, then call `link_zephyr_execution_bug`. This links at execution level, not step level, and does not change the execution status. Existing execution defects are read and retained; avoid concurrent edits to the same execution because Zephyr updates the complete defect list.
 
 Confluence page and space IDs are numeric strings. A page returned by `get_confluence_page` includes its `spaceId`. Page bodies use [Confluence storage format](https://confluence.atlassian.com/doc/confluence-storage-format-790796544.html), not Markdown. Updates replace the entire title and body: first read the page and pass its `version.number` as `version`. A concurrent update causes an error; reread and reconcile before retrying. Confluence may also merge an update into an existing draft or override a significantly diverged draft.
 
