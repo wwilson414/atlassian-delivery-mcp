@@ -23,6 +23,39 @@ const STATUS_MAP = {
   unexecuted: -1,
 };
 
+const CTV_BUG_FIELDS = {
+  description: 'customfield_14161',
+  severity: 'customfield_14041',
+  stageFound: 'customfield_14079',
+};
+const CTV_BUG_DESCRIPTION_TEMPLATE = [
+  'Preconditions:',
+  '- Set-up (platform/device/model, clients/sessions):',
+  '- Software versions:',
+  '- Configuration (non-default):',
+  '- Tools or webpages:',
+  'Steps to reproduce:',
+  '1.',
+  'Reproducibility (e.g. 3/5 attempts):',
+  'Expected results:',
+  'Actual results (observations, relevant timestamps):',
+  'Notes (impact or other useful observations):',
+  'Reproduced in previous component/version:',
+  'Core file location:',
+  'Attachments/evidence (logs, traces, screenshots, configuration):',
+].join('\n');
+const CTV_SEVERITY_IDS = {
+  'Critical Impact/System Down': '15771',
+  'Significant Impact': '15772',
+  'Normal/Minor Impact': '15773',
+  'Negligible Impact': '15774',
+};
+const CTV_STAGE_IDS = {
+  Development: '15603',
+  'Customer Lab': '15604',
+  Production: '15605',
+};
+
 function getEnv() {
   const env = { ...process.env };
   if (fs.existsSync(ENV_FILE_PATH)) {
@@ -211,6 +244,19 @@ function buildQuery(params) {
   ).toString();
 }
 
+async function getJiraProjectVersions(env, projectKey) {
+  const response = await jiraRequest(env, `/rest/api/2/project/${encodeURIComponent(projectKey)}/versions`);
+  return response.body;
+}
+
+async function queryJiraProjectVersions(projectKey) {
+  const versions = await getJiraProjectVersions(getEnv(), projectKey);
+  if (!Array.isArray(versions)) {
+    throw new Error(`Jira versions response for project "${projectKey}" is not an array`);
+  }
+  return versions.map(({ id, name, archived, released }) => ({ id, name, archived, released }));
+}
+
 // ── 纯按 Cycle Name 遍历项目下的所有版本解析真实 Cycle ID ──────────────────────
 async function resolveCycleByName(env, projectKey, cycleName, requestedVersionId) {
   if (typeof cycleName !== 'string' || !cycleName.trim()) {
@@ -232,11 +278,8 @@ async function resolveCycleByName(env, projectKey, cycleName, requestedVersionId
   if (requestedVersionId !== undefined) {
     versionIds = [String(requestedVersionId)];
   } else {
-    const versionsRes = await jiraRequest(
-      env,
-      `/rest/api/2/project/${encodeURIComponent(projectKey)}/versions`
-    );
-    const versionList = Array.isArray(versionsRes.body) ? versionsRes.body : [];
+    const versions = await getJiraProjectVersions(env, projectKey);
+    const versionList = Array.isArray(versions) ? versions : [];
     versionIds = [...new Set(['-1', ...versionList.map((v) => String(v.id))])];
   }
 
@@ -451,6 +494,103 @@ function toJiraDescriptionDocument(description) {
       content: line ? [{ type: 'text', text: line }] : [],
     })),
   };
+}
+
+function assertJiraIssueType(issueKey, fields, expectedType) {
+  if (!fields?.issuetype?.name) {
+    throw new Error(`Jira issue "${issueKey}" response is missing its issue type`);
+  }
+  if (fields.issuetype.name.trim().toLowerCase() !== expectedType.toLowerCase()) {
+    throw new Error(`Jira issue "${issueKey}" is type "${fields.issuetype.name}", not "${expectedType}"`);
+  }
+}
+
+async function getJiraBug(issueKey, extraFields = []) {
+  const fields = ['issuetype', 'project', ...extraFields].join(',');
+  const response = await jiraRequest(
+    getEnv(),
+    `/rest/api/3/issue/${encodeURIComponent(issueKey)}?fields=${fields}`
+  );
+  assertJiraIssueType(issueKey, response.body?.fields, 'Bug');
+  if (!response.body.fields.project?.key) {
+    throw new Error(`Jira issue "${issueKey}" response is missing its project key`);
+  }
+  return response.body;
+}
+
+async function queryJiraBug(issueKey) {
+  const issue = await getJiraBug(issueKey, [
+    'summary', 'description', 'status', 'priority', 'assignee', 'labels', 'versions', 'created', 'updated',
+    ...Object.values(CTV_BUG_FIELDS),
+  ]);
+  const fields = issue.fields;
+  const isCtv = fields.project.key.toUpperCase() === 'CTV';
+  const description = isCtv ? fields[CTV_BUG_FIELDS.description] ?? fields.description : fields.description;
+  return {
+    issueKey: issue.key,
+    issueId: issue.id,
+    summary: fields.summary,
+    description: jiraAdfToText(description).trim(),
+    descriptionDocument: description,
+    status: fields.status?.name,
+    priority: fields.priority?.name,
+    assignee: fields.assignee ? {
+      accountId: fields.assignee.accountId,
+      displayName: fields.assignee.displayName,
+    } : null,
+    labels: fields.labels,
+    affectedVersions: fields.versions?.map(({ id, name }) => ({ id, name })),
+    ...(isCtv ? {
+      severity: fields[CTV_BUG_FIELDS.severity]?.value,
+      stageFound: fields[CTV_BUG_FIELDS.stageFound]?.value,
+    } : {}),
+    created: fields.created,
+    updated: fields.updated,
+  };
+}
+
+function jiraBugFields(projectKey, {
+  summary, description, priority, assigneeAccountId, labels, affectedVersionIds, severity, stageFound,
+}) {
+  const isCtv = projectKey.toUpperCase() === 'CTV';
+  if (!isCtv && (severity !== undefined || stageFound !== undefined)) {
+    throw new Error('severity and stageFound are only supported for CTV Bugs');
+  }
+  const descriptionField = isCtv ? CTV_BUG_FIELDS.description : 'description';
+  return {
+    ...(summary !== undefined ? { summary } : {}),
+    ...(description !== undefined ? { [descriptionField]: toJiraDescriptionDocument(description) } : {}),
+    ...(priority !== undefined ? { priority: { name: priority } } : {}),
+    ...(assigneeAccountId !== undefined ? {
+      assignee: assigneeAccountId === null ? null : { accountId: assigneeAccountId },
+    } : {}),
+    ...(labels !== undefined ? { labels } : {}),
+    ...(affectedVersionIds !== undefined ? { versions: affectedVersionIds.map((id) => ({ id })) } : {}),
+    ...(severity !== undefined ? { [CTV_BUG_FIELDS.severity]: { id: CTV_SEVERITY_IDS[severity] } } : {}),
+    ...(stageFound !== undefined ? { [CTV_BUG_FIELDS.stageFound]: { id: CTV_STAGE_IDS[stageFound] } } : {}),
+  };
+}
+
+async function createJiraBug({ projectKey, ...args }) {
+  const response = await jiraRequest(getEnv(), '/rest/api/3/issue', 'POST', {
+    fields: {
+      project: { key: projectKey },
+      issuetype: { name: 'Bug' },
+      ...jiraBugFields(projectKey, args),
+    },
+  });
+  if (!response.body?.key || !response.body?.id) {
+    throw new Error('Jira may have created the Bug but did not return its key and ID; check Jira before retrying');
+  }
+  return { issueKey: response.body.key, issueId: response.body.id, projectKey, success: true };
+}
+
+async function updateJiraBug({ issueKey, ...args }) {
+  const issue = await getJiraBug(issueKey);
+  await jiraRequest(getEnv(), `/rest/api/3/issue/${encodeURIComponent(issueKey)}`, 'PUT', {
+    fields: jiraBugFields(issue.fields.project.key, args),
+  });
+  return { issueKey, success: true };
 }
 
 async function createJiraZephyrTestCase(storyKey, summary, description, testSteps, targetProjectKey) {
@@ -761,7 +901,7 @@ async function createZephyrCycleWithStoryTests(projectKey, versionId, cycleName,
   };
 }
 
-async function updateJiraTestIssueStatus(issueKey, targetStatus) {
+async function updateJiraIssueStatus(issueKey, targetStatus, issueType) {
   const env = getEnv();
   const encodedIssueKey = encodeURIComponent(issueKey);
   const issueRes = await jiraRequest(
@@ -769,12 +909,7 @@ async function updateJiraTestIssueStatus(issueKey, targetStatus) {
     `/rest/api/2/issue/${encodedIssueKey}?fields=issuetype,status`
   );
   const fields = issueRes.body?.fields;
-  if (!fields?.issuetype?.name) {
-    throw new Error(`Jira issue "${issueKey}" response is missing its issue type`);
-  }
-  if (fields.issuetype.name.trim().toLowerCase() !== 'test') {
-    throw new Error(`Jira issue "${issueKey}" is type "${fields.issuetype.name}", not "Test"`);
-  }
+  assertJiraIssueType(issueKey, fields, issueType);
   if (fields.status?.name?.trim().toLowerCase() === targetStatus.trim().toLowerCase()) {
     return {
       issueKey,
@@ -828,7 +963,7 @@ async function updateJiraTestStatuses(issueKeys, targetStatus) {
   const results = [];
   for (const issueKey of issueKeys) {
     try {
-      results.push(await updateJiraTestIssueStatus(issueKey, targetStatus));
+      results.push(await updateJiraIssueStatus(issueKey, targetStatus, 'Test'));
     } catch (error) {
       results.push({ issueKey, success: false, error: error.message });
     }
@@ -1085,6 +1220,75 @@ function createMcpServer() {
         .describe('Optional Jira issue type name, e.g. "Test"'),
     }),
     (args) => queryJiraIssuesByFilters({ ...args, creator: args.creator ?? 'currentUser()' })
+  );
+  const jiraIssueKey = z.string().regex(/^[A-Za-z][A-Za-z0-9_]*-\d+$/);
+  const bugFields = {
+    summary: z.string().trim().min(1).describe('Bug summary in English'),
+    description: z.string().trim().min(1)
+      .describe(`Complete plain-text description in English. For CTV this sets Bug Description; use the following template, fill applicable details, and mark unavailable details as N/A:\n${CTV_BUG_DESCRIPTION_TEMPLATE}\nSeparate lines become Jira paragraphs.`),
+    priority: z.string().trim().min(1).optional().describe('Jira priority name'),
+    assigneeAccountId: z.string().trim().min(1).nullable().optional()
+      .describe('Atlassian account ID; null unassigns the Bug'),
+    labels: z.array(z.string().min(1).regex(/^\S+$/)).optional()
+      .describe('Complete label list; an empty list clears labels'),
+    affectedVersionIds: z.array(z.string().regex(/^\d+$/)).optional()
+      .describe('Complete Jira Affects versions list (not Fix versions), as IDs from query_jira_project_versions. Use [] to clear if Jira allows it.'),
+    severity: z.enum(Object.keys(CTV_SEVERITY_IDS)).optional()
+      .describe('CTV only: Severity (migrated 2). Omit to use the Jira default on creation or keep the current value on edit.'),
+    stageFound: z.enum(Object.keys(CTV_STAGE_IDS)).optional()
+      .describe('CTV only: Stage the bug was found. Omit to use the Jira default on creation or keep the current value on edit.'),
+  };
+  registerTool(
+    'query_jira_project_versions',
+    'List Jira project versions with their IDs and names. Use the IDs for the Affects versions field on Bugs.',
+    z.strictObject({ projectKey: labelSearchFields.projectKey.unwrap() }),
+    ({ projectKey }) => queryJiraProjectVersions(projectKey)
+  );
+  registerTool(
+    'query_jira_bugs',
+    'List Jira Bugs in a project, including their status and labels.',
+    z.strictObject({ projectKey: labelSearchFields.projectKey.unwrap() }),
+    ({ projectKey }) => queryJiraIssuesByFilters({ projectKey, issueType: 'Bug' })
+  );
+  registerTool(
+    'query_jira_bug',
+    'Read a Jira Bug, including its description, status, priority, assignee, labels, and affected versions. For CTV, also returns severity and stageFound when set.',
+    z.strictObject({ issueKey: jiraIssueKey.describe('Jira Bug issue key') }),
+    ({ issueKey }) => queryJiraBug(issueKey)
+  );
+  registerTool(
+    'create_jira_bug',
+    'Create a Jira Bug. Supply affectedVersionIds if the project requires Affects versions. Write the summary and description in English. Include reproduction steps, expected and actual results in the description when applicable.',
+    z.strictObject({
+      projectKey: labelSearchFields.projectKey.unwrap(),
+      ...bugFields,
+    }),
+    createJiraBug
+  );
+  registerTool(
+    'update_jira_bug',
+    'Update supplied Jira Bug fields only. Description, labels, and affectedVersionIds replace their complete existing values; null assigneeAccountId unassigns. Write Jira content in English.',
+    z.strictObject({
+      issueKey: jiraIssueKey.describe('Jira Bug issue key'),
+      ...bugFields,
+      summary: bugFields.summary.optional(),
+      description: bugFields.description.optional(),
+    }).refine(
+      (args) => Object.keys(bugFields).some((field) => args[field] !== undefined),
+      { message: 'Supply at least one Bug field to update' }
+    ).meta({
+      anyOf: Object.keys(bugFields).map((field) => ({ required: [field] })),
+    }),
+    updateJiraBug
+  );
+  registerTool(
+    'update_jira_bug_status',
+    'Transition a Jira Bug to a status available in its current workflow.',
+    z.strictObject({
+      issueKey: jiraIssueKey.describe('Jira Bug issue key'),
+      targetStatus: z.string().trim().min(1).describe('Destination Jira workflow status'),
+    }),
+    ({ issueKey, targetStatus }) => updateJiraIssueStatus(issueKey, targetStatus, 'Bug')
   );
   registerTool(
     'query_jira_test_issues',

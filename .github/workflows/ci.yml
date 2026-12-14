@@ -66,7 +66,7 @@ jobs:
       - name: Stage release files
         run: |
           mkdir -p dist/atlassian-delivery-mcp/vscode-extension "$RUNNER_TEMP/release-extension"
-          cp atlassian-delivery-mcp.js package.json start-http.ps1 README.md REMOTE-SSH-SETUP.md dist/atlassian-delivery-mcp/
+          cp atlassian-delivery-mcp.js package.json start-http.ps1 start-ssh-tunnels.js start-ssh-tunnels-hidden.vbs README.md REMOTE-SSH-SETUP.md dist/atlassian-delivery-mcp/
           cp vscode-extension/README.md dist/atlassian-delivery-mcp/vscode-extension/
           cp vscode-extension/extension.js vscode-extension/package.json vscode-extension/README.md "$RUNNER_TEMP/release-extension/"
       - name: Package VS Code extension

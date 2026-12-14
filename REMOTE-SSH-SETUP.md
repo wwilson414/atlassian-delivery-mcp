@@ -14,7 +14,7 @@ Remote Copilot Agent
 
 - The MCP HTTP service and Jira/Zephyr API credentials stay on Windows.
 - The local VS Code UI extension starts and monitors the MCP HTTP service.
-- Each Remote-SSH connection establishes the SSH tunnel. The tunnel is unavailable after the remote connection closes.
+- Each remote host needs one SSH tunnel. Multiple windows and Copilot sessions on that host can use the same tunnel without sharing conversation context.
 - The remote Copilot user configuration contains the MCP URL; the remote harness supplies a separate MCP bearer token.
 - The HTTP service listens only on Windows `127.0.0.1`; do not bind it to a public address.
 
@@ -62,7 +62,25 @@ Invoke-RestMethod http://127.0.0.1:3000/health
 
 ## 2. Configure the SSH reverse tunnel
 
-Edit the Windows user's `%USERPROFILE%\.ssh\config`. Add the reverse forward and keepalive settings to each `Host` block that should access the MCP:
+Prefer a dedicated tunnel when multiple VS Code windows connect to the same host. Two SSH connections cannot both bind remote `127.0.0.1:18765`.
+
+### One Windows scheduled task for multiple hosts
+
+1. In `%USERPROFILE%\.ssh\config`, keep the normal SSH host aliases and key settings, but remove the MCP `RemoteForward` from the entries the task will manage. Existing SSH connections retain their listeners until they disconnect. Stop any previous per-host tunnel tasks before starting the consolidated task.
+2. Verify each alias can connect with public-key authentication without prompts and that its host key is already trusted. Create `%USERPROFILE%\.ssh\atlassian-delivery-mcp-hosts.txt` with one SSH alias or IPv4 address per remote host. Blank lines and lines beginning with `#` are ignored. Do not include passwords or tokens.
+3. Create one Windows scheduled task running as the same Windows user, triggered at logon. Set the program to `C:\Windows\System32\wscript.exe` and the arguments to the absolute paths below, substituting your actual Node.js, MCP directory, user, and SSH executable paths:
+
+   ```text
+   "C:\path\to\atlassian-delivery-mcp\start-ssh-tunnels-hidden.vbs" "C:\Program Files\nodejs\node.exe" "C:\path\to\atlassian-delivery-mcp\start-ssh-tunnels.js" "C:\Users\<WindowsUser>\.ssh\atlassian-delivery-mcp-hosts.txt" "C:\Windows\System32\OpenSSH\ssh.exe"
+   ```
+
+   The wrapper keeps the Node.js console hidden and waits for it to exit, so Task Scheduler tracks and can restart the supervisor. Set the task to run only when the user is logged on, remove the execution time limit, and select **Do not start a new instance**. Start the task once to use it immediately. Check Task Scheduler's last run result if the wrapper cannot launch Node.js.
+
+To add or remove a host later, edit only the host list. The task reapplies it within 30 seconds and retries each disconnected tunnel independently. A missing or malformed list does not tear down the last successfully loaded tunnels. Check the adjacent `atlassian-delivery-mcp-hosts.txt.status.json` for configuration errors and the last SSH exit per host. A process ID alone does not prove that the tunnel is connected; verify with `/health` below.
+
+### Alternative: tunnel owned by one VS Code connection
+
+If only one connection will own the tunnel per host, add the reverse forward and keepalive settings to its `Host` block:
 
 ```sshconfig
 Host 10.229.244.33
@@ -73,9 +91,9 @@ Host 10.229.244.33
   ServerAliveCountMax 3
 ```
 
-Repeat these settings in other SSH host blocks as needed. Keep the remote listener bound to `127.0.0.1`; do not use `0.0.0.0`. The remote SSH server must permit TCP forwarding.
+Do not set the same `RemoteForward` on other connections to that host; they can use an alias without the forward. Keep the remote listener bound to `127.0.0.1`; do not use `0.0.0.0`. The remote SSH server must permit TCP forwarding.
 
-After reconnecting with Remote-SSH, check from a remote terminal:
+With either setup, check from a remote terminal:
 
 ```bash
 curl -fsS http://127.0.0.1:18765/health
@@ -99,7 +117,7 @@ If the Remote-SSH Copilot harness runs as `root`, the default path is `/root/.co
       "type": "http",
       "url": "http://127.0.0.1:18765/mcp",
       "headers": {
-        "Authorization": "Bearer ${JIRA_ZEPHYR_MCP_TOKEN}"
+        "Authorization": "Bearer ${ATLASSIAN_MCP_HTTP_TOKEN}"
       }
     }
   }
@@ -116,33 +134,33 @@ chmod 600 ~/.copilot/mcp-config.json
 
 ## 4. Provide the access token remotely
 
-`${JIRA_ZEPHYR_MCP_TOKEN}` must resolve in the **remote Copilot harness process environment** and must match `MCP_HTTP_TOKEN` in the Windows `.env`. It is not a literal token value.
+`${ATLASSIAN_MCP_HTTP_TOKEN}` must resolve in the **remote Copilot harness process environment** and must match `MCP_HTTP_TOKEN` in the Windows `.env`. It is not a literal token value.
 
 On a remote Linux host using Bash, one option is to store the token in a file readable only by the current user and source it from `~/.bashrc`:
 
 ```bash
 mkdir -p ~/.config
 chmod 700 ~/.config
-nano ~/.config/jira-zephyr-mcp.env
+nano ~/.config/atlassian-delivery-mcp.env
 ```
 
 File contents:
 
 ```bash
-export JIRA_ZEPHYR_MCP_TOKEN='<same-random-token-as-Windows>'
+export ATLASSIAN_MCP_HTTP_TOKEN='<same-random-token-as-Windows>'
 ```
 
 Set its permissions:
 
 ```bash
-chmod 600 ~/.config/jira-zephyr-mcp.env
+chmod 600 ~/.config/atlassian-delivery-mcp.env
 ```
 
 Add this to `~/.bashrc`:
 
 ```bash
-if [ -r "$HOME/.config/jira-zephyr-mcp.env" ]; then
-  . "$HOME/.config/jira-zephyr-mcp.env"
+if [ -r "$HOME/.config/atlassian-delivery-mcp.env" ]; then
+  . "$HOME/.config/atlassian-delivery-mcp.env"
 fi
 ```
 

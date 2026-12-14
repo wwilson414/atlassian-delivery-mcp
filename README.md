@@ -166,6 +166,12 @@ Replace the example argument with the absolute path to this repository's `atlass
 | `update_confluence_page` | Replace a published page's title and body using its current version. | `pageId`, `title`, `body`, `version`; optional `message` |
 | `query_jira_issues_by_labels` | List Jira issues of any type by labels, including their labels and statuses. Matches all labels by default; set `match` to `any` to match any label. Optionally filter by `projectKey`. | `labels`; optional `match`, `projectKey` |
 | `query_jira_issues_by_creator` | List issues created by the Jira API authenticated account by default, including labels and statuses. Optionally specify another account and filter by project, issue type, and labels. | None; optional `creator` (account ID or `currentUser()`), `projectKey`, `issueType`, `labels`, `match` |
+| `query_jira_project_versions` | List project version names and IDs, including release and archive status. | `projectKey` |
+| `query_jira_bugs` | List a project's Bugs, including statuses and labels. | `projectKey` |
+| `query_jira_bug` | Read a Bug's description, status, priority, assignee, labels, and affected versions; also severity and detection stage for CTV. | `issueKey` |
+| `create_jira_bug` | Create a Bug in a project. | `projectKey`, `summary`, `description`; optional `priority`, `assigneeAccountId`, `labels`, `affectedVersionIds` (required if the project requires Affects versions), and `severity`, `stageFound` (CTV only) |
+| `update_jira_bug` | Update supplied Bug fields. | `issueKey` and at least one of `summary`, `description`, `priority`, `assigneeAccountId`, `labels`, `affectedVersionIds`, `severity` (CTV only), `stageFound` (CTV only) |
+| `update_jira_bug_status` | Transition a Bug to a status available in its current workflow. | `issueKey`, `targetStatus` |
 | `query_jira_test_issues` | List Jira issues of type `Test` in a project with their Jira statuses. | `projectKey` |
 | `query_jira_active_sprint_tests` | List `Test` issues in a named active sprint. | `sprintName`; optional `projectKey` |
 | `query_jira_story_test_cases` | List `Test` issues linked to a Story. | `storyKey` |
@@ -208,6 +214,46 @@ For example, query Tests created by the account used to authenticate Jira API re
 ```
 
 Omit `creator` or set it to `currentUser()` to use the Jira API authenticated account, which may differ from the MCP client user. Supply an Atlassian account ID to query another creator. Jira label search can match different casing; check the returned `labels` values before making a case-sensitive change.
+
+### Jira Bugs
+
+Use `query_jira_bugs` for all Bugs in a project, or `query_jira_bug` for a single Bug. The detail response includes both a plain-text `description` and the original `descriptionDocument` in Atlassian Document Format.
+
+Create and edit tools accept plain-text descriptions; separate lines become Jira paragraphs. Include reproduction steps and expected and actual results when relevant. Updating a description replaces the entire document and its formatting; omit it to preserve the existing document. Updating `labels` replaces the complete list; `[]` clears it. Set `assigneeAccountId` to an Atlassian account ID or `null` to unassign. Priority is specified by its Jira name. Project-specific required fields, permissions, and workflow rules are enforced by Jira and may prevent an operation.
+
+For **Affects versions** (not Fix versions), call `query_jira_project_versions` with the Bug's project key, then pass the matching version IDs as strings, for example `"affectedVersionIds": ["301", "302"]`. Supply at least one ID when the project requires this field. On edit, omit `affectedVersionIds` to keep the current values, or set it to `[]` to clear them if Jira permits. `query_jira_bug` returns the current IDs and names in `affectedVersions`.
+
+Status changes use the Bug's currently available workflow transitions. If a target is unavailable, the error lists available statuses. If creation returns an error saying that the key or ID is missing, check Jira before retrying to avoid duplicates.
+
+#### CTV Bug fields
+
+For project `CTV`, the existing `description` input writes to **Bug Description** instead of Jira's standard Description. Use this template in English; fill in the applicable details and mark unavailable details as `N/A`:
+
+```text
+Preconditions:
+- Set-up (platform/device/model, clients/sessions):
+- Software versions:
+- Configuration (non-default):
+- Tools or webpages:
+Steps to reproduce:
+1.
+Reproducibility (e.g. 3/5 attempts):
+Expected results:
+Actual results (observations, relevant timestamps):
+Notes (impact or other useful observations):
+Reproduced in previous component/version:
+Core file location:
+Attachments/evidence (logs, traces, screenshots, configuration):
+```
+
+The MCP publishes this template in both the create and update Bug tool schemas. It is guidance, not server-side validation. When reading a CTV Bug, the tool uses the standard Description only if Bug Description is unset.
+
+| Input | Jira field | Accepted values |
+| --- | --- | --- |
+| `severity` | Severity (migrated 2) | `Critical Impact/System Down`, `Significant Impact`, `Normal/Minor Impact`, `Negligible Impact` |
+| `stageFound` | Stage the bug was found | `Development`, `Customer Lab`, `Production` |
+
+Omit `severity` or `stageFound` to let Jira apply its configured default on create or preserve its current value on edit. The known defaults are `Normal/Minor Impact` and `Development`. Supply an `affectedVersionIds` entry for the affected CTV version when creating a Bug.
 
 ## Tool schemas and authoring templates
 

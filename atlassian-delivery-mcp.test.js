@@ -11,6 +11,11 @@ const { StreamableHTTPClientTransport } = require('@modelcontextprotocol/sdk/cli
 function mockHttps() {
   const https = require('node:https');
   const { EventEmitter } = require('node:events');
+  const { isDeepStrictEqual } = require('node:util');
+  const ctvDescription = { type: 'doc', version: 1, content: [
+    { type: 'paragraph', content: [{ type: 'text', text: 'Preconditions: Start the app.' }] },
+    { type: 'paragraph', content: [{ type: 'text', text: 'Steps: Open Search.' }] },
+  ] };
   let createdKey;
   let linked = false;
 
@@ -119,6 +124,14 @@ function mockHttps() {
             response = { issues: [] };
           } else if (jql === 'creator = currentUser() ORDER BY key ASC') {
             response = { issues: [] };
+          } else if (jql === 'project = "TST" AND issuetype = "Bug" ORDER BY key ASC') {
+            response = url.searchParams.get('nextPageToken') === 'bugs-2'
+              ? { issues: [{ key: 'TST-10', id: '210', fields: {
+                summary: 'Other bug', issuetype: { name: 'Bug' }, status: { name: 'Done' }, labels: [],
+              } }] }
+              : { issues: [{ key: 'TST-9', id: '209', fields: {
+                summary: 'Broken search', issuetype: { name: 'Bug' }, status: { name: 'Open' }, labels: ['search'],
+              } }], nextPageToken: 'bugs-2' };
           } else if (jql === 'creator = currentUser() AND issuetype = "Test" AND (labels = "multiview") ORDER BY key ASC') {
             response = { issues: [{
               key: 'TST-4',
@@ -148,11 +161,80 @@ function mockHttps() {
         }
       } else if (options.method === 'GET' && url.pathname === '/rest/api/3/issue/STY-1') {
         response = { fields: { issuetype: { name: 'Story' }, project: { key: 'STY' } } };
+      } else if (options.method === 'GET' && /^\/rest\/api\/3\/issue\/CTV-[78]$/.test(url.pathname)) {
+        const key = url.pathname.split('/').pop();
+        const fields = {
+          issuetype: { name: 'Bug' }, project: { key: 'CTV' },
+          description: { type: 'doc', version: 1, content: [
+            { type: 'paragraph', content: [{ type: 'text', text: 'Legacy description.' }] },
+          ] },
+          ...(key === 'CTV-8' ? {
+            customfield_14161: ctvDescription,
+            customfield_14041: { id: '15772', value: 'Significant Impact' },
+            customfield_14079: { id: '15604', value: 'Customer Lab' },
+          } : {}),
+        };
+        const requestedFields = url.searchParams.get('fields').split(',');
+        response = { key, id: '308', fields: Object.fromEntries(
+          Object.entries(fields).filter(([field]) => requestedFields.includes(field))
+        ) };
+      } else if (options.method === 'GET' && /^\/rest\/api\/3\/issue\/TST-(9|11)$/.test(url.pathname)) {
+        response = { key: 'TST-9', id: '209', fields: {
+          issuetype: { name: url.pathname.endsWith('11') ? 'Story' : 'Bug' },
+          project: { key: 'TST' },
+          summary: 'Broken search', description: { type: 'doc', version: 1, content: [
+            { type: 'paragraph', content: [{ type: 'text', text: 'Search fails' }] },
+          ] }, status: { name: 'Open' }, priority: { name: 'High' },
+          assignee: { accountId: 'account-1', displayName: 'Tester' }, labels: ['search'],
+          ...(url.searchParams.get('fields')?.split(',').includes('versions') ? {
+            versions: [{ id: '301', name: '1.0', released: true }],
+          } : {}),
+          created: '2026-01-01', updated: '2026-01-02',
+        } };
+      } else if (options.method === 'GET' && url.pathname === '/rest/api/2/project/TST/versions') {
+        response = [
+          { id: '301', name: '1.0', released: true, archived: false },
+          { id: '302', name: '1.1', released: false, archived: false },
+        ];
       } else if (options.method === 'GET' && /^\/rest\/api\/2\/project\/(STY|TST)$/.test(url.pathname)) {
         response = { id: '100' };
       } else if (options.method === 'POST' && url.pathname === '/rest/api/3/issue') {
-        createdKey = `${body.fields.project.key}-2`;
-        response = { key: createdKey, id: '200' };
+        if (body.fields.project.key === 'CTV' && body.fields.issuetype.name === 'Bug') {
+          const baseFields = {
+            project: { key: 'CTV' }, issuetype: { name: 'Bug' }, summary: 'Search fails',
+            customfield_14161: ctvDescription, versions: [{ id: '301' }],
+          };
+          if (isDeepStrictEqual(body.fields, baseFields) || isDeepStrictEqual(body.fields, {
+            ...baseFields, customfield_14041: { id: '15772' }, customfield_14079: { id: '15604' },
+          })) {
+            response = { key: 'CTV-8', id: '308' };
+          } else {
+            status = 400;
+            response = { error: 'Unexpected CTV Bug create payload' };
+          }
+        } else if (body.fields.issuetype.name === 'Bug') {
+          if (body.fields.summary === 'Missing ID') {
+            response = { key: 'TST-9' };
+          } else if (JSON.stringify(body.fields) === JSON.stringify({
+            project: { key: 'TST' }, issuetype: { name: 'Bug' }, summary: 'Broken search',
+            description: { type: 'doc', version: 1, content: [
+              { type: 'paragraph', content: [{ type: 'text', text: 'Steps' }] },
+              { type: 'paragraph', content: [{ type: 'text', text: 'Actual result' }] },
+            ] }, priority: { name: 'High' }, assignee: { accountId: 'account-1' }, labels: ['search'],
+            versions: [{ id: '301' }, { id: '302' }],
+          })) {
+            response = { key: 'TST-9', id: '209' };
+          } else if (body.fields.summary === 'Forbidden') {
+            status = 403;
+            response = { error: 'Creation forbidden' };
+          } else {
+            status = 400;
+            response = { error: 'Unexpected Bug create payload' };
+          }
+        } else {
+          createdKey = `${body.fields.project.key}-2`;
+          response = { key: createdKey, id: '200' };
+        }
       } else if (options.method === 'POST' && url.pathname === '/rest/api/3/issueLink') {
         if (body.inwardIssue.key !== createdKey || body.outwardIssue.key !== 'STY-1') {
           status = 400;
@@ -160,6 +242,51 @@ function mockHttps() {
         } else {
           linked = true;
           response = {};
+        }
+      } else if (options.method === 'PUT' && url.pathname === '/rest/api/3/issue/CTV-8') {
+        const validUpdates = [
+          { fields: { customfield_14041: { id: '15774' } } },
+          { fields: { customfield_14161: ctvDescription, customfield_14079: { id: '15605' } } },
+        ];
+        if (validUpdates.some((expected) => isDeepStrictEqual(body, expected))) {
+          status = 204;
+          response = '';
+        } else {
+          status = 400;
+          response = { error: 'Unexpected CTV Bug update payload' };
+        }
+      } else if (options.method === 'PUT' && url.pathname === '/rest/api/3/issue/TST-9') {
+        const validUpdates = [
+          { fields: { summary: 'Only summary' } },
+          { fields: { versions: [{ id: '302' }] } },
+          { fields: { versions: [] } },
+          { fields: {
+            summary: 'Fixed summary', description: { type: 'doc', version: 1, content: [
+              { type: 'paragraph', content: [{ type: 'text', text: 'New description' }] },
+            ] }, priority: { name: 'Low' }, assignee: null, labels: [],
+          } },
+        ];
+        if (validUpdates.some((expected) => JSON.stringify(body) === JSON.stringify(expected))) {
+          status = 204;
+          response = '';
+        } else {
+          status = 400;
+          response = { error: 'Unexpected Bug update payload' };
+        }
+      } else if (options.method === 'GET' && /^\/rest\/api\/2\/issue\/TST-(2|9|11)$/.test(url.pathname)) {
+        response = { fields: {
+          issuetype: { name: url.pathname.endsWith('11') ? 'Story' : url.pathname.endsWith('2') ? 'Test' : 'Bug' },
+          status: { name: 'Open' },
+        } };
+      } else if (options.method === 'GET' && /^\/rest\/api\/2\/issue\/TST-(2|9)\/transitions$/.test(url.pathname)) {
+        response = { transitions: [{ id: '31', to: { name: 'In Progress' } }] };
+      } else if (options.method === 'POST' && /^\/rest\/api\/2\/issue\/TST-(2|9)\/transitions$/.test(url.pathname)) {
+        if (body.transition?.id === '31') {
+          status = 204;
+          response = '';
+        } else {
+          status = 400;
+          response = { error: 'Unexpected transition' };
         }
       } else if (options.method === 'PUT' && url.pathname === '/rest/api/3/issue/TST-2') {
         const validUpdates = [
@@ -297,6 +424,139 @@ test('stdio registers tools, validates arguments, and preserves tool behavior', 
     });
     assert.equal(crossProject.issueKey, 'TST-2');
     assert.equal(crossProject.success, true);
+  } finally {
+    await client.close();
+  }
+});
+
+test('Jira Bugs can be listed, read, created, edited, and transitioned', async () => {
+  const client = new Client({ name: 'bug-test', version: '1.0.0' });
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: ['-e', serverScript],
+    env: { ...testEnv, MCP_TRANSPORT: 'stdio' },
+    stderr: 'inherit',
+  });
+  try {
+    await client.connect(transport);
+    const tools = (await client.listTools()).tools;
+    for (const name of ['query_jira_bugs', 'query_jira_bug', 'create_jira_bug', 'update_jira_bug', 'update_jira_bug_status']) {
+      assert.ok(tools.find((tool) => tool.name === name), name);
+    }
+    assert.deepEqual((await call(client, 'query_jira_bugs', { projectKey: 'TST' })).map((issue) => issue.issueKey), ['TST-9', 'TST-10']);
+    const bug = await call(client, 'query_jira_bug', { issueKey: 'TST-9' });
+    assert.equal(bug.description, 'Search fails');
+    assert.equal(bug.descriptionDocument.content[0].content[0].text, 'Search fails');
+    assert.deepEqual(bug.assignee, { accountId: 'account-1', displayName: 'Tester' });
+    assert.deepEqual(bug.affectedVersions, [{ id: '301', name: '1.0' }]);
+    const versions = await call(client, 'query_jira_project_versions', { projectKey: 'TST' });
+    assert.deepEqual(versions, [
+      { id: '301', name: '1.0', released: true, archived: false },
+      { id: '302', name: '1.1', released: false, archived: false },
+    ]);
+    assert.deepEqual(await call(client, 'create_jira_bug', {
+      projectKey: 'TST', summary: 'Broken search', description: 'Steps\nActual result',
+      priority: 'High', assigneeAccountId: 'account-1', labels: ['search'],
+      affectedVersionIds: versions.map(({ id }) => id),
+    }), { issueKey: 'TST-9', issueId: '209', projectKey: 'TST', success: true });
+    assert.deepEqual(await call(client, 'update_jira_bug', {
+      issueKey: 'TST-9', summary: 'Fixed summary', description: 'New description',
+      priority: 'Low', assigneeAccountId: null, labels: [],
+    }), { issueKey: 'TST-9', success: true });
+    assert.deepEqual(await call(client, 'update_jira_bug', {
+      issueKey: 'TST-9', summary: 'Only summary',
+    }), { issueKey: 'TST-9', success: true });
+    for (const affectedVersionIds of [['302'], []]) {
+      assert.deepEqual(await call(client, 'update_jira_bug', {
+        issueKey: 'TST-9', affectedVersionIds,
+      }), { issueKey: 'TST-9', success: true });
+    }
+    assert.deepEqual(await call(client, 'update_jira_bug_status', {
+      issueKey: 'TST-9', targetStatus: 'in progress',
+    }), { issueKey: 'TST-9', fromStatus: 'Open', status: 'In Progress', success: true });
+    assert.equal((await call(client, 'update_jira_bug_status', {
+      issueKey: 'TST-9', targetStatus: 'open',
+    })).unchanged, true);
+    assert.deepEqual(await call(client, 'update_jira_test_status', {
+      issueKeys: ['TST-2', 'TST-9'], targetStatus: 'In Progress',
+    }), [
+      { issueKey: 'TST-2', fromStatus: 'Open', status: 'In Progress', success: true },
+      { issueKey: 'TST-9', success: false, error: 'Jira issue "TST-9" is type "Bug", not "Test"' },
+    ]);
+
+    for (const [name, args, message] of [
+      ['query_jira_bug', { issueKey: 'TST-11' }, /not "Bug"/],
+      ['update_jira_bug', { issueKey: 'TST-11', summary: 'Updated' }, /not "Bug"/],
+      ['update_jira_bug_status', { issueKey: 'TST-11', targetStatus: 'Done' }, /not "Bug"/],
+      ['update_jira_bug_status', { issueKey: 'TST-9', targetStatus: 'Done' }, /Available statuses: In Progress/],
+      ['update_jira_bug', { issueKey: 'TST-9' }, /at least one Bug field/],
+      ['update_jira_bug', { issueKey: 'TST-9', affectedVersionIds: ['1.1'] }, /validation/i],
+      ['create_jira_bug', { projectKey: 'TST', summary: 'Missing ID', description: 'Text' }, /check Jira before retrying/],
+      ['create_jira_bug', { projectKey: 'TST', summary: 'Forbidden', description: 'Text' }, /HTTP 403.*Creation forbidden/],
+      ['create_jira_bug', { projectKey: 'TST', summary: '  ', description: 'Text' }, /validation/i],
+      ['query_jira_bug', { issueKey: 'bad/key' }, /validation/i],
+    ]) {
+      const result = await client.callTool({ name, arguments: args });
+      assert.equal(result.isError, true, name);
+      assert.match(result.content[0].text, message);
+    }
+  } finally {
+    await client.close();
+  }
+});
+
+test('CTV Bug tools use CTV custom fields without changing other projects', async () => {
+  const client = new Client({ name: 'ctv-bug-test', version: '1.0.0' });
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: ['-e', serverScript],
+    env: { ...testEnv, MCP_TRANSPORT: 'stdio' },
+    stderr: 'inherit',
+  });
+  try {
+    await client.connect(transport);
+    const tools = (await client.listTools()).tools;
+    const createTool = tools.find((tool) => tool.name === 'create_jira_bug');
+    const updateTool = tools.find((tool) => tool.name === 'update_jira_bug');
+    assert.ok(createTool);
+    assert.ok(updateTool);
+    for (const tool of [createTool, updateTool]) {
+      assert.match(tool.inputSchema.properties.description.description, /Preconditions:/);
+      assert.match(tool.inputSchema.properties.description.description, /Reproducibility \(e\.g\. 3\/5 attempts\):/);
+      assert.match(tool.inputSchema.properties.description.description, /Expected results:/);
+      assert.match(tool.inputSchema.properties.description.description, /Attachments\/evidence/);
+    }
+    const description = 'Preconditions: Start the app.\nSteps: Open Search.';
+    const create = { projectKey: 'CTV', summary: 'Search fails', description, affectedVersionIds: ['301'] };
+    for (const fields of [{}, { severity: 'Significant Impact', stageFound: 'Customer Lab' }]) {
+      assert.deepEqual(await call(client, 'create_jira_bug', { ...create, ...fields }), {
+        issueKey: 'CTV-8', issueId: '308', projectKey: 'CTV', success: true,
+      });
+    }
+
+    const bug = await call(client, 'query_jira_bug', { issueKey: 'CTV-8' });
+    assert.equal(bug.description, description);
+    assert.equal(bug.descriptionDocument.content[1].content[0].text, 'Steps: Open Search.');
+    assert.equal(bug.severity, 'Significant Impact');
+    assert.equal(bug.stageFound, 'Customer Lab');
+    const legacy = await call(client, 'query_jira_bug', { issueKey: 'CTV-7' });
+    assert.equal(legacy.description, 'Legacy description.');
+
+    for (const fields of [{ severity: 'Negligible Impact' }, { description, stageFound: 'Production' }]) {
+      assert.deepEqual(await call(client, 'update_jira_bug', { issueKey: 'CTV-8', ...fields }), {
+        issueKey: 'CTV-8', success: true,
+      });
+    }
+
+    for (const [name, args, message] of [
+      ['create_jira_bug', { ...create, projectKey: 'TST', severity: 'Significant Impact' }, /only supported for CTV/],
+      ['update_jira_bug', { issueKey: 'TST-9', stageFound: 'Production' }, /only supported for CTV/],
+      ['update_jira_bug', { issueKey: 'CTV-8', stageFound: 'QA' }, /validation/i],
+    ]) {
+      const result = await client.callTool({ name, arguments: args });
+      assert.equal(result.isError, true, name);
+      assert.match(result.content[0].text, message);
+    }
   } finally {
     await client.close();
   }
