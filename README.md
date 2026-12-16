@@ -11,6 +11,22 @@ This MCP server connects Jira Cloud, Confluence Cloud, and Zephyr Squad Cloud. I
 
 ## Install from GitHub Releases
 
+### Run directly with npx
+
+For stdio, pass the versioned GitHub Release tarball URL to `npx`. There is no
+separate install step or npm login. Store your credentials in a local
+[`.env` file](#configuration) and set its path before starting the server:
+
+```powershell
+$env:MCP_ENV_FILE = 'C:\path\to\mcp-home\.env'
+npx --yes 'https://github.com/wwilson414/atlassian-delivery-mcp/releases/download/v0.2.2/wwilson414-atlassian-delivery-mcp-0.2.2.tgz'
+```
+
+### Install to a fixed directory
+
+Use a fixed install directory for the companion VS Code extension or to run the
+server without downloading the package at startup.
+
 Download `wwilson414-atlassian-delivery-mcp-<version>.tgz` from
 [GitHub Releases](https://github.com/wwilson414/atlassian-delivery-mcp/releases).
 No npm login is required. Install the downloaded file into a dedicated directory
@@ -150,15 +166,18 @@ For the complete Windows UI extension, SSH tunnel, remote Copilot configuration,
 
 ### GitHub Copilot in VS Code
 
-Add the server to your workspace's `.vscode/mcp.json` (create the file if needed):
+Add the server to your workspace's `.copilot/mcp-config.json` (create the file if needed):
 
 ```json
 {
-  "servers": {
+  "mcpServers": {
     "atlassian-delivery-mcp": {
       "type": "stdio",
-      "command": "node",
-      "args": ["C:\\path\\to\\mcp-home\\node_modules\\@wwilson414\\atlassian-delivery-mcp\\atlassian-delivery-mcp.js"],
+      "command": "npx",
+      "args": [
+        "--yes",
+        "https://github.com/wwilson414/atlassian-delivery-mcp/releases/download/v0.2.2/wwilson414-atlassian-delivery-mcp-0.2.2.tgz"
+      ],
       "env": {
         "MCP_ENV_FILE": "C:\\path\\to\\mcp-home\\.env"
       }
@@ -167,10 +186,11 @@ Add the server to your workspace's `.vscode/mcp.json` (create the file if needed
 }
 ```
 
-Replace `C:\\path\\to\\mcp-home` with your npm install prefix. The configuration
-references only the `.env` path, not credentials. It runs the installed server
-directly without reaching the package registry at startup. After saving, start
-the server from the MCP servers view or reload the VS Code window.
+Replace `MCP_ENV_FILE` with your local `.env` path, not the credentials themselves.
+To upgrade, replace the tarball URL with the one from the new release. For a fixed
+install, use `"command": "node"` and set `args` to the installed script path,
+for example `["C:\\path\\to\\mcp-home\\node_modules\\@wwilson414\\atlassian-delivery-mcp\\atlassian-delivery-mcp.js"]`.
+After saving, start the server from the MCP servers view or reload the VS Code window.
 
 ## Available tools
 
