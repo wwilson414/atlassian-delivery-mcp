@@ -44,22 +44,31 @@ async function ensureServer() {
     return;
   }
 
-  const script = path.join(settings.directory, 'atlassian-delivery-mcp.js');
+  const installedScript = path.join(
+    settings.directory, 'node_modules', '@wwilson414', 'atlassian-delivery-mcp', 'atlassian-delivery-mcp.js'
+  );
+  const script = fs.existsSync(installedScript)
+    ? installedScript
+    : path.join(settings.directory, 'atlassian-delivery-mcp.js');
   if (!fs.existsSync(script)) {
-    output.appendLine(`MCP server script not found: ${script}`);
+    output.appendLine(`MCP server script not found. Checked ${installedScript} and ${script}.`);
     return;
   }
   if (await isHealthy(settings.port)) return;
   if (child && child.exitCode === null) return;
 
+  const env = {
+    ...process.env,
+    MCP_TRANSPORT: 'http',
+    MCP_HTTP_PORT: String(settings.port),
+  };
+  const envFile = path.join(settings.directory, '.env');
+  if (!env.MCP_ENV_FILE && fs.existsSync(envFile)) env.MCP_ENV_FILE = envFile;
+
   output.appendLine(`Starting local HTTP MCP server on port ${settings.port}.`);
   const processHandle = spawn(settings.nodePath, [script], {
     cwd: settings.directory,
-    env: {
-      ...process.env,
-      MCP_TRANSPORT: 'http',
-      MCP_HTTP_PORT: String(settings.port),
-    },
+    env,
     stdio: ['ignore', 'ignore', 'pipe'],
     windowsHide: true,
   });

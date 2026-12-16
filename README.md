@@ -4,31 +4,41 @@ This MCP server connects Jira Cloud, Confluence Cloud, and Zephyr Squad Cloud. I
 
 ## Requirements
 
-- Node.js compatible with `@modelcontextprotocol/sdk` (Node.js 18+ recommended)
+- Node.js compatible with `@modelcontextprotocol/sdk` (Node.js 24+ recommended)
 - Jira Cloud access to `cloud-cs.atlassian.net`
 - Confluence Cloud access on the same host, with page and space permissions appropriate to the requested operations
 - Zephyr Squad Cloud API credentials
 
-Install dependencies:
+## Install from GitHub Packages
+
+Your GitHub account needs read access to `@wwilson414/atlassian-delivery-mcp`.
+Use a GitHub personal access token (classic) with `read:packages` as the password
+when prompted. Install into a dedicated directory on the machine that runs the MCP:
 
 ```powershell
-npm install
+npm login --scope=@wwilson414 --registry=https://npm.pkg.github.com --auth-type=legacy
+$mcpHome = Join-Path $HOME '.copilot\mcp\atlassian-delivery-mcp-npm'
+New-Item -ItemType Directory -Force -Path $mcpHome | Out-Null
+npm install --prefix $mcpHome @wwilson414/atlassian-delivery-mcp
 ```
 
-Run the MCP integration tests with mocked Jira and Zephyr responses:
+Create `.env` directly inside `$mcpHome` using [Configuration](#configuration).
+Keep it outside `node_modules` so upgrades do not replace it. To upgrade, use the
+same install command with `@latest` appended to the package name and restart the
+server. Use a specific version instead of `latest` to pin an installation.
 
-```powershell
-npm test
-```
+For local Copilot, [configure the stdio server](#github-copilot-in-vs-code).
+For Remote-SSH, install the standalone VSIX from [GitHub Releases](https://github.com/wwilson414/atlassian-delivery-mcp/releases)
+in local Windows VS Code and follow the [deployment guide](./REMOTE-SSH-SETUP.md).
+The VSIX is only needed for automatic HTTP startup in local Windows VS Code.
 
 ## Releases
 
-Pushing a version tag such as `v1.0.1` runs CI on Ubuntu and Windows, then publishes
-one `atlassian-delivery-mcp-v1.0.1.zip` attachment to a GitHub Release if both test
-jobs pass. Tags must use `v<major>.<minor>.<patch>` format, for example `v0.1.2`.
-CI sets both package versions from the tag before packaging; no manual version
-edits are needed, and these generated changes are not committed back to Git.
-Branch pushes, pull requests, and manual CI runs only run tests.
+Pushing a new tag in `v<major>.<minor>.<patch>` format runs CI on Ubuntu and
+Windows. If both test jobs pass, CI publishes the npm package to GitHub Packages
+using the repository's `GITHUB_TOKEN`, then attaches the standalone VSIX to a
+GitHub Release. The server is no longer distributed as a ZIP. CI takes both
+versions from the tag. Branch pushes, pull requests, and manual CI runs only run tests.
 
 After committing the changes, push a new version tag:
 
@@ -38,32 +48,28 @@ git tag v1.0.1
 git push origin v1.0.1
 ```
 
-If a tag's release fails, commit and push any workflow fixes, then push a new
-version tag on that commit. Rerunning the old tag still uses its original
-workflow; it does not pick up fixes committed later.
+The first npm publication is private by default. Verify package access in GitHub
+Packages and grant read access to intended users. The npm tarball excludes `.env`,
+`node_modules`, and the VSIX.
 
-Releases and their attachments are public when the repository is public. The ZIP
-contains the MCP server, its dependency manifest, the HTTP startup script,
-documentation, and the VSIX in `vscode-extension`. It excludes `.env`,
-credentials, and `node_modules`; Node.js must be installed separately.
+If npm published successfully but the VSIX job failed for a transient reason,
+rerun only the failed jobs. If a workflow fix is needed, push a new version tag
+on the fix; rerunning the old tag still uses its original workflow.
 
-To install a release on Windows:
+## Development
 
-1. Extract the ZIP and run `npm install --omit=dev` in the extracted
-   `atlassian-delivery-mcp` directory.
-2. Create `.env` there as described in [Configuration](#configuration).
-3. Install the bundled VSIX in local VS Code and set
-   `atlassian-delivery-mcp.serverDirectory` to that extracted directory, following
-   the [extension setup](./vscode-extension/README.md).
+Install dependencies and run the integration tests with mocked Atlassian responses:
 
-The VSIX is already built by CI. Release users do not need to clone the
-repository, run `vsce`, or build anything; `npm install --omit=dev` only installs
-the server's runtime dependencies. For Remote-SSH, continue with the
-[deployment guide](./REMOTE-SSH-SETUP.md).
+```powershell
+npm install
+npm test
+npm pack --dry-run
+```
 
 ## Configuration
 
-Create a `.env` file beside `atlassian-delivery-mcp.js`:
+Create a `.env` file at the npm install prefix, or beside
+`atlassian-delivery-mcp.js` when running from a source checkout:
 
 ```dotenv
 JIRA_EMAIL=your-jira-email
@@ -77,7 +83,11 @@ MCP_HTTP_TOKEN=replace-with-a-random-secret-at-least-32-bytes
 MCP_HTTP_PORT=3000
 ```
 
-The server reads `.env` automatically. Environment variables take precedence over values in `.env`. Do not commit credentials; `.env` is ignored by Git.
+For npm installs, set `MCP_ENV_FILE` to the absolute path of this file when
+launching the server. If set, the file must exist. Without `MCP_ENV_FILE`, the
+server looks for `.env` beside the script as before. You can also provide
+credentials entirely through environment variables, which take precedence over
+file values. Do not commit credentials.
 
 Confluence uses the same `JIRA_EMAIL` and `JIRA_API_TOKEN` as Jira; no additional credentials are required. The account must have the necessary Confluence access and space permissions.
 
@@ -85,13 +95,14 @@ All content written to Jiraâ€”summaries, descriptions, comments, and test stepsâ
 
 ## Running
 
-Run the server using stdio:
+From a terminal, run the installed command in stdio mode:
 
 ```powershell
-node atlassian-delivery-mcp.js
+$env:MCP_ENV_FILE = Join-Path $mcpHome '.env'
+& (Join-Path $mcpHome 'node_modules\.bin\atlassian-delivery-mcp.cmd')
 ```
 
-Register it in the MCP host as a stdio server with `node` as the command and the absolute path to `atlassian-delivery-mcp.js` as its argument. If upgrading an existing setup, update the script path in the MCP configuration and restart the server.
+For a source checkout, run `node atlassian-delivery-mcp.js` after installing dependencies.
 
 ### HTTP mode for Remote-SSH
 
@@ -101,11 +112,12 @@ HTTP mode uses MCP Streamable HTTP, requires `MCP_HTTP_TOKEN`, and listens only 
 node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
 ```
 
-Set `MCP_TRANSPORT` for the process and start the server:
+For manual startup, set `MCP_TRANSPORT` and run the installed command:
 
 ```powershell
+$env:MCP_ENV_FILE = Join-Path $mcpHome '.env'
 $env:MCP_TRANSPORT = "http"
-node atlassian-delivery-mcp.js
+& (Join-Path $mcpHome 'node_modules\.bin\atlassian-delivery-mcp.cmd')
 ```
 
 For automatic startup inside VS Code on Windows, install the companion local UI extension in [vscode-extension](./vscode-extension/README.md). It starts the HTTP server after VS Code startup and monitors/restarts it while the extension host is active. This also works with a Remote-SSH workspace because the extension runs on the UI side.
@@ -148,13 +160,19 @@ Add the server to your workspace's `.vscode/mcp.json` (create the file if needed
     "atlassian-delivery-mcp": {
       "type": "stdio",
       "command": "node",
-      "args": ["C:\\path\\to\\zephyr\\atlassian-delivery-mcp.js"]
+      "args": ["C:\\path\\to\\mcp-home\\node_modules\\@wwilson414\\atlassian-delivery-mcp\\atlassian-delivery-mcp.js"],
+      "env": {
+        "MCP_ENV_FILE": "C:\\path\\to\\mcp-home\\.env"
+      }
     }
   }
 }
 ```
 
-Replace the example argument with the absolute path to this repository's `atlassian-delivery-mcp.js`. In JSON, Windows path separators must be escaped as `\\`. The server loads credentials from the `.env` file beside the script, so they do not need to be added to `mcp.json`. After saving, start the server from the MCP servers view or reload the VS Code window; then select the tools when using GitHub Copilot in Agent mode.
+Replace `C:\\path\\to\\mcp-home` with your npm install prefix. The configuration
+references only the `.env` path, not credentials. It runs the installed server
+directly without reaching the package registry at startup. After saving, start
+the server from the MCP servers view or reload the VS Code window.
 
 ## Available tools
 

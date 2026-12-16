@@ -1,7 +1,9 @@
 const assert = require('node:assert/strict');
-const { spawn } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 const { once } = require('node:events');
+const { mkdtemp, rm, writeFile } = require('node:fs/promises');
 const net = require('node:net');
+const os = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
 const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
@@ -385,6 +387,7 @@ const testEnv = {
   ZEPHYR_ACCESS_KEY: 'test-access',
   ZEPHYR_SECRET_KEY: 'test-secret',
 };
+delete testEnv.MCP_ENV_FILE;
 const createArgs = {
   summary: '[Search] Verify results',
   description: 'Check the search result.',
@@ -891,11 +894,31 @@ async function waitForHealth(port, child, getStderr) {
   throw new Error(`HTTP server failed to start: ${lastError?.message || getStderr().trim() || `exit ${child.exitCode}, signal ${child.signalCode}`}`);
 }
 
-test('HTTP transport uses the same registered tools and input validation', async () => {
+test('reports a missing explicitly configured .env file', async (t) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'atlassian-delivery-mcp-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const result = spawnSync(process.execPath, [serverFile], {
+    env: { ...testEnv, MCP_TRANSPORT: 'stdio', MCP_ENV_FILE: path.join(directory, 'missing.env') },
+    encoding: 'utf8',
+    timeout: 10000,
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /ENOENT.*missing\.env/);
+});
+
+test('HTTP transport reads an external .env and preserves tool behavior', async (t) => {
   const port = await availablePort();
   const token = 'test-token-with-at-least-thirty-two-bytes';
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'atlassian-delivery-mcp-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const envFile = path.join(directory, 'MCP config.env');
+  await writeFile(envFile, `MCP_HTTP_TOKEN=${token}\nMCP_HTTP_PORT=invalid\n`);
+  const env = { ...testEnv, MCP_ENV_FILE: envFile, MCP_TRANSPORT: 'http', MCP_HTTP_PORT: String(port) };
+  delete env.MCP_HTTP_TOKEN;
+
   const child = spawn(process.execPath, ['-e', serverScript], {
-    env: { ...testEnv, MCP_TRANSPORT: 'http', MCP_HTTP_PORT: String(port), MCP_HTTP_TOKEN: token },
+    env,
     stdio: ['ignore', 'ignore', 'pipe'],
   });
   let stderr = '';

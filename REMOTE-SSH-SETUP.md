@@ -20,11 +20,10 @@ Remote Copilot Agent
 
 ## 1. Prepare the Windows host
 
-Ensure the MCP project directory contains:
-
-- `atlassian-delivery-mcp.js`
-- `node_modules`
-- `.env`
+Follow [Install from GitHub Packages](./README.md#install-from-github-packages) on
+Windows. Create `.env` in the npm install prefix (`$mcpHome`), not inside
+`node_modules`. If migrating from a ZIP or source checkout, copy your existing
+`.env` to the new prefix.
 
 The `.env` file needs Jira and Zephyr credentials, plus the HTTP configuration:
 
@@ -46,10 +45,12 @@ node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
 
 Do not put the token in a repository, synchronized settings, or chat. If it has been exposed, generate a new token and update both sides.
 
-Install the VSIX built from `vscode-extension` in the **local Windows VS Code**. Confirm that it appears under **Local - Installed**, not only under the SSH host. Set the MCP project directory in local User Settings:
+Install the standalone VSIX from GitHub Releases in the **local Windows VS Code**.
+Confirm that it appears under **Local - Installed**, not only under the SSH host.
+Set the npm install prefix in local User Settings:
 
 ```json
-"atlassian-delivery-mcp.serverDirectory": "C:\\Users\\<WindowsUser>\\.copilot\\mcp\\zephyr"
+"atlassian-delivery-mcp.serverDirectory": "C:\\Users\\<WindowsUser>\\.copilot\\mcp\\atlassian-delivery-mcp-npm"
 ```
 
 After VS Code starts, the extension starts the HTTP MCP and monitors its health. When the VS Code extension host exits, the extension stops the MCP process it started. View logs in the Output panel under **Atlassian Delivery MCP**.
@@ -68,10 +69,10 @@ Prefer a dedicated tunnel when multiple VS Code windows connect to the same host
 
 1. In `%USERPROFILE%\.ssh\config`, keep the normal SSH host aliases and key settings, but remove the MCP `RemoteForward` from the entries the task will manage. Existing SSH connections retain their listeners until they disconnect. Stop any previous per-host tunnel tasks before starting the consolidated task.
 2. Verify each alias can connect with public-key authentication without prompts and that its host key is already trusted. Create `%USERPROFILE%\.ssh\atlassian-delivery-mcp-hosts.txt` with one SSH alias or IPv4 address per remote host. Blank lines and lines beginning with `#` are ignored. Do not include passwords or tokens.
-3. Create one Windows scheduled task running as the same Windows user, triggered at logon. Set the program to `C:\Windows\System32\wscript.exe` and the arguments to the absolute paths below, substituting your actual Node.js, MCP directory, user, and SSH executable paths:
+3. Create one Windows scheduled task running as the same Windows user, triggered at logon. Set the program to `C:\Windows\System32\wscript.exe` and the arguments to the absolute paths below, substituting your actual install prefix (`C:\path\to\mcp-home`), Node.js, user, and SSH executable paths:
 
    ```text
-   "C:\path\to\atlassian-delivery-mcp\start-ssh-tunnels-hidden.vbs" "C:\Program Files\nodejs\node.exe" "C:\path\to\atlassian-delivery-mcp\start-ssh-tunnels.js" "C:\Users\<WindowsUser>\.ssh\atlassian-delivery-mcp-hosts.txt" "C:\Windows\System32\OpenSSH\ssh.exe"
+   "C:\path\to\mcp-home\node_modules\@wwilson414\atlassian-delivery-mcp\start-ssh-tunnels-hidden.vbs" "C:\Program Files\nodejs\node.exe" "C:\path\to\mcp-home\node_modules\@wwilson414\atlassian-delivery-mcp\start-ssh-tunnels.js" "C:\Users\<WindowsUser>\.ssh\atlassian-delivery-mcp-hosts.txt" "C:\Windows\System32\OpenSSH\ssh.exe"
    ```
 
    The wrapper keeps the Node.js console hidden and waits for it to exit, so Task Scheduler tracks and can restart the supervisor. Set the task to run only when the user is logged on, remove the execution time limit, and select **Do not start a new instance**. Start the task once to use it immediately. Check Task Scheduler's last run result if the wrapper cannot launch Node.js.
@@ -83,9 +84,9 @@ To add or remove a host later, edit only the host list. The task reapplies it wi
 If only one connection will own the tunnel per host, add the reverse forward and keepalive settings to its `Host` block:
 
 ```sshconfig
-Host 10.229.244.33
-  HostName 10.229.244.33
-  User root
+Host delivery-remote
+  HostName remote.example.com
+  User ssh-user
   RemoteForward 127.0.0.1:18765 127.0.0.1:3000
   ServerAliveInterval 30
   ServerAliveCountMax 3
@@ -178,7 +179,7 @@ Verify in this order:
 
 Common causes:
 
-- **Local health check fails:** Ensure the local VS Code UI extension is enabled, `serverDirectory` points to the right folder, and check the extension Output channel.
+- **Local health check fails:** Ensure the local VS Code UI extension is enabled, `serverDirectory` points to the npm install prefix containing `.env`, and check the extension Output channel.
 - **Windows works, remote health check fails:** Check that the SSH `Host` entry for the current connection has the correct `RemoteForward`, and that the SSH server permits forwarding.
 - **Health check works, Copilot authentication fails:** Ensure the token exists in the remote harness environment and exactly matches Windows `MCP_HTTP_TOKEN`. `/health` does not test authentication.
 - **Tools are missing or calls fail:** Check the `mcp-config.json` path and JSON format used by the remote harness, then restart the Copilot session.

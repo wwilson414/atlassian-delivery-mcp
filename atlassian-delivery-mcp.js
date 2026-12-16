@@ -1,3 +1,5 @@
+#!/usr/bin/env node
+
 const fs = require('fs');
 const path = require('path');
 const https = require('https');
@@ -8,6 +10,7 @@ const { McpServer } = require('@modelcontextprotocol/sdk/server/mcp.js');
 const { StdioServerTransport } = require('@modelcontextprotocol/sdk/server/stdio.js');
 const { StreamableHTTPServerTransport } = require('@modelcontextprotocol/sdk/server/streamableHttp.js');
 const { z } = require('zod');
+const { version } = require('./package.json');
 
 const JIRA_HOST = 'cloud-cs.atlassian.net';
 const ZEPHYR_HOST = 'prod-api.zephyr4jiracloud.com';
@@ -58,8 +61,9 @@ const CTV_STAGE_IDS = {
 
 function getEnv() {
   const env = { ...process.env };
-  if (fs.existsSync(ENV_FILE_PATH)) {
-    const lines = fs.readFileSync(ENV_FILE_PATH, 'utf8').split(/\r?\n/);
+  const envFile = env.MCP_ENV_FILE || ENV_FILE_PATH;
+  if (env.MCP_ENV_FILE || fs.existsSync(envFile)) {
+    const lines = fs.readFileSync(envFile, 'utf8').split(/\r?\n/);
     for (const raw of lines) {
       const line = raw.trim();
       if (!line || line.startsWith('#')) continue;
@@ -1160,7 +1164,7 @@ async function updateExecutions(projectKey, cycleName, issueKeys, statusLabel) {
 
 // ── MCP Server 注册 ──────────────────────────────────────────────────────────
 function createMcpServer() {
-  const server = new McpServer({ name: 'atlassian-delivery-mcp', version: '1.0.0' });
+  const server = new McpServer({ name: 'atlassian-delivery-mcp', version });
 
   function registerTool(name, description, inputSchema, handler) {
     server.registerTool(name, { description, inputSchema }, async (args) => {

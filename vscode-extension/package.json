@@ -35,7 +35,7 @@
           "type": "string",
           "default": "",
           "scope": "machine",
-          "description": "Absolute Windows directory containing atlassian-delivery-mcp.js and .env."
+          "description": "Absolute Windows npm install prefix (where .env is stored), or a source directory containing atlassian-delivery-mcp.js."
         },
         "atlassian-delivery-mcp.nodePath": {
           "type": "string",

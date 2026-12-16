@@ -1,8 +1,26 @@
 {
-  "name": "atlassian-delivery-mcp",
+  "name": "@wwilson414/atlassian-delivery-mcp",
   "version": "1.0.0",
-  "description": "",
+  "description": "MCP server for Jira Cloud, Confluence Cloud, and Zephyr Squad Cloud.",
   "main": "atlassian-delivery-mcp.js",
+  "bin": {
+    "atlassian-delivery-mcp": "atlassian-delivery-mcp.js"
+  },
+  "files": [
+    "atlassian-delivery-mcp.js",
+    "start-http.ps1",
+    "start-ssh-tunnels.js",
+    "start-ssh-tunnels-hidden.vbs",
+    "REMOTE-SSH-SETUP.md",
+    "vscode-extension/README.md"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/wwilson414/atlassian-delivery-mcp.git"
+  },
+  "publishConfig": {
+    "registry": "https://npm.pkg.github.com"
+  },
   "scripts": {
     "test": "node --test"
   },
