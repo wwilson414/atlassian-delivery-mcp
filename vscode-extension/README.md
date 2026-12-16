@@ -4,7 +4,7 @@ This local VS Code UI extension starts Atlassian Delivery MCP in HTTP mode on Wi
 
 ## Configure
 
-1. [Install the MCP package](../README.md#install-from-github-packages) into a dedicated directory on Windows.
+1. [Install the MCP tarball](../README.md#install-from-github-releases) into a dedicated directory on Windows.
 2. Install the standalone VSIX from GitHub Releases with **Extensions: Install from VSIX...** in local Windows VS Code. Its manifest sets `extensionKind` to `ui`.
 3. Set `atlassian-delivery-mcp.serverDirectory` in local User Settings to the npm install prefix (the directory containing `.env`), for example:
 

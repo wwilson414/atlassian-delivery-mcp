@@ -20,7 +20,7 @@ Remote Copilot Agent
 
 ## 1. Prepare the Windows host
 
-Follow [Install from GitHub Packages](./README.md#install-from-github-packages) on
+Follow [Install from GitHub Releases](./README.md#install-from-github-releases) on
 Windows. Create `.env` in the npm install prefix (`$mcpHome`), not inside
 `node_modules`. If migrating from a ZIP or source checkout, copy your existing
 `.env` to the new prefix.

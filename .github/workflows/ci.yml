@@ -31,42 +31,10 @@ jobs:
       - name: Run tests
         run: npm test
 
-  publish-npm:
-    name: Publish npm package to GitHub Packages
+  release:
+    name: Publish npm tarball and VSIX to GitHub Releases
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     needs: test
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      packages: write
-    env:
-      RELEASE_TAG: ${{ github.ref_name }}
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - name: Set up Node.js
-        uses: actions/setup-node@v7
-        with:
-          node-version: 24
-          registry-url: https://npm.pkg.github.com
-          scope: '@wwilson414'
-      - name: Set npm package version from tag
-        run: |
-          if [[ ! "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
-            echo "::error::Release tag must use v<major>.<minor>.<patch>, e.g. v1.0.1."
-            exit 1
-          fi
-          npm version "${RELEASE_TAG#v}" --no-git-tag-version --allow-same-version
-      - name: Publish npm package
-        run: npm publish
-        env:
-          NODE_AUTH_TOKEN: ${{ github.token }}
-
-  release-vsix:
-    name: Publish companion VSIX to GitHub Releases
-    needs: publish-npm
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -81,6 +49,15 @@ jobs:
         uses: actions/setup-node@v7
         with:
           node-version: 24
+      - name: Set npm package version from tag
+        run: |
+          if [[ ! "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::Release tag must use v<major>.<minor>.<patch>, e.g. v1.0.1."
+            exit 1
+          fi
+          npm version "${RELEASE_TAG#v}" --no-git-tag-version --allow-same-version
+      - name: Pack npm tarball
+        run: npm pack --pack-destination "$RUNNER_TEMP"
       - name: Stage companion extension
         run: |
           mkdir -p "$RUNNER_TEMP/release-extension"
@@ -96,5 +73,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$RELEASE_TAG" "$RUNNER_TEMP/atlassian-delivery-mcp-${RELEASE_TAG}.vsix" \
+          gh release create "$RELEASE_TAG" \
+            "$RUNNER_TEMP/wwilson414-atlassian-delivery-mcp-${RELEASE_TAG#v}.tgz" \
+            "$RUNNER_TEMP/atlassian-delivery-mcp-${RELEASE_TAG}.vsix" \
             --verify-tag --title "$RELEASE_TAG" --generate-notes

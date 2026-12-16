@@ -9,36 +9,36 @@ This MCP server connects Jira Cloud, Confluence Cloud, and Zephyr Squad Cloud. I
 - Confluence Cloud access on the same host, with page and space permissions appropriate to the requested operations
 - Zephyr Squad Cloud API credentials
 
-## Install from GitHub Packages
+## Install from GitHub Releases
 
-Your GitHub account needs read access to `@wwilson414/atlassian-delivery-mcp`.
-Use a GitHub personal access token (classic) with `read:packages` as the password
-when prompted. Install into a dedicated directory on the machine that runs the MCP:
+Download `wwilson414-atlassian-delivery-mcp-<version>.tgz` from
+[GitHub Releases](https://github.com/wwilson414/atlassian-delivery-mcp/releases).
+No npm login is required. Install the downloaded file into a dedicated directory
+on the machine that runs the MCP. Adjust the archive path for your download:
 
 ```powershell
-npm login --scope=@wwilson414 --registry=https://npm.pkg.github.com --auth-type=legacy
 $mcpHome = Join-Path $HOME '.copilot\mcp\atlassian-delivery-mcp-npm'
+$package = Join-Path $HOME 'Downloads\wwilson414-atlassian-delivery-mcp-1.0.1.tgz'
 New-Item -ItemType Directory -Force -Path $mcpHome | Out-Null
-npm install --prefix $mcpHome @wwilson414/atlassian-delivery-mcp
+npm install --prefix $mcpHome $package
 ```
 
 Create `.env` directly inside `$mcpHome` using [Configuration](#configuration).
-Keep it outside `node_modules` so upgrades do not replace it. To upgrade, use the
-same install command with `@latest` appended to the package name and restart the
-server. Use a specific version instead of `latest` to pin an installation.
+Keep it outside `node_modules` so upgrades do not replace it. To upgrade, download
+the new `.tgz`, run the same install command with the new file, and restart the server.
 
 For local Copilot, [configure the stdio server](#github-copilot-in-vs-code).
-For Remote-SSH, install the standalone VSIX from [GitHub Releases](https://github.com/wwilson414/atlassian-delivery-mcp/releases)
+For Remote-SSH, install the standalone `.vsix` from the same GitHub Release
 in local Windows VS Code and follow the [deployment guide](./REMOTE-SSH-SETUP.md).
 The VSIX is only needed for automatic HTTP startup in local Windows VS Code.
 
 ## Releases
 
 Pushing a new tag in `v<major>.<minor>.<patch>` format runs CI on Ubuntu and
-Windows. If both test jobs pass, CI publishes the npm package to GitHub Packages
-using the repository's `GITHUB_TOKEN`, then attaches the standalone VSIX to a
-GitHub Release. The server is no longer distributed as a ZIP. CI takes both
-versions from the tag. Branch pushes, pull requests, and manual CI runs only run tests.
+Windows. If both test jobs pass, CI creates a public GitHub Release with the npm
+tarball (`.tgz`) and the standalone VSIX. CI takes both versions from the tag.
+It does not publish to an npm registry. Branch pushes, pull requests, and manual
+CI runs only run tests.
 
 After committing the changes, push a new version tag:
 
@@ -48,13 +48,11 @@ git tag v1.0.1
 git push origin v1.0.1
 ```
 
-The first npm publication is private by default. Verify package access in GitHub
-Packages and grant read access to intended users. The npm tarball excludes `.env`,
-`node_modules`, and the VSIX.
+The npm tarball excludes `.env`, `node_modules`, and the VSIX.
 
-If npm published successfully but the VSIX job failed for a transient reason,
-rerun only the failed jobs. If a workflow fix is needed, push a new version tag
-on the fix; rerunning the old tag still uses its original workflow.
+If the release job fails for a transient reason, rerun the failed jobs. If a
+workflow fix is needed, push a new version tag on the fix; rerunning the old tag
+still uses its original workflow.
 
 ## Development
 
