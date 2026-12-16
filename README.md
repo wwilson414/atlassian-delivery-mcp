@@ -168,9 +168,9 @@ Replace the example argument with the absolute path to this repository's `atlass
 | `query_jira_issues_by_creator` | List issues created by the Jira API authenticated account by default, including labels and statuses. Optionally specify another account and filter by project, issue type, and labels. | None; optional `creator` (account ID or `currentUser()`), `projectKey`, `issueType`, `labels`, `match` |
 | `query_jira_project_versions` | List project version names and IDs, including release and archive status. | `projectKey` |
 | `query_jira_bugs` | List a project's Bugs, including statuses and labels. | `projectKey` |
-| `query_jira_bug` | Read a Bug's description, status, priority, assignee, labels, and affected versions; also severity and detection stage for CTV. | `issueKey` |
+| `query_jira_bug` | Read a Bug's description, status, priority, assignee, labels, and affected versions; also the separate standard Description, severity, and detection stage for CTV. | `issueKey` |
 | `create_jira_bug` | Create a Bug in a project. | `projectKey`, `summary`, `description`; optional `priority`, `assigneeAccountId`, `labels`, `affectedVersionIds` (required if the project requires Affects versions), and `severity`, `stageFound` (CTV only) |
-| `update_jira_bug` | Update supplied Bug fields. | `issueKey` and at least one of `summary`, `description`, `priority`, `assigneeAccountId`, `labels`, `affectedVersionIds`, `severity` (CTV only), `stageFound` (CTV only) |
+| `update_jira_bug` | Update supplied Bug fields. | `issueKey` and at least one of `summary`, `description`, `standardDescription`, `priority`, `assigneeAccountId`, `labels`, `affectedVersionIds`, `severity` (CTV only), `stageFound` (CTV only) |
 | `update_jira_bug_status` | Transition a Bug to a status available in its current workflow. | `issueKey`, `targetStatus` |
 | `query_jira_test_issues` | List Jira issues of type `Test` in a project with their Jira statuses. | `projectKey` |
 | `query_jira_active_sprint_tests` | List `Test` issues in a named active sprint. | `sprintName`; optional `projectKey` |
@@ -224,13 +224,15 @@ Use `query_jira_bugs` for all Bugs in a project, or `query_jira_bug` for a singl
 
 Create and edit tools accept plain-text descriptions; separate lines become Jira paragraphs. Include reproduction steps and expected and actual results when relevant. Updating a description replaces the entire document and its formatting; omit it to preserve the existing document. Updating `labels` replaces the complete list; `[]` clears it. Set `assigneeAccountId` to an Atlassian account ID or `null` to unassign. Priority is specified by its Jira name. Project-specific required fields, permissions, and workflow rules are enforced by Jira and may prevent an operation.
 
+To explicitly edit Jira's standard Description, pass `standardDescription` to `update_jira_bug`. Outside CTV, `description` already targets the standard field, so supply only one of the two inputs.
+
 For **Affects versions** (not Fix versions), call `query_jira_project_versions` with the Bug's project key, then pass the matching version IDs as strings, for example `"affectedVersionIds": ["301", "302"]`. Supply at least one ID when the project requires this field. On edit, omit `affectedVersionIds` to keep the current values, or set it to `[]` to clear them if Jira permits. `query_jira_bug` returns the current IDs and names in `affectedVersions`.
 
 Status changes use the Bug's currently available workflow transitions. If a target is unavailable, the error lists available statuses. If creation returns an error saying that the key or ID is missing, check Jira before retrying to avoid duplicates.
 
 #### CTV Bug fields
 
-For project `CTV`, the existing `description` input writes to **Bug Description** instead of Jira's standard Description. Use this template in English; fill in the applicable details and mark unavailable details as `N/A`:
+For project `CTV`, the existing `description` input writes to the custom **Bug Description** field. The CTV Bug create screen does not offer Jira's standard **Description**. To set it after creation, call `update_jira_bug` with `standardDescription` alone to leave **Bug Description** unchanged, or pass both inputs to update both fields. Use this template in English for **Bug Description**; fill in the applicable details and mark unavailable details as `N/A`:
 
 ```text
 Preconditions:
@@ -249,7 +251,7 @@ Core file location:
 Attachments/evidence (logs, traces, screenshots, configuration):
 ```
 
-The MCP publishes this template in both the create and update Bug tool schemas. It is guidance, not server-side validation. When reading a CTV Bug, the tool uses the standard Description only if Bug Description is unset.
+The MCP publishes this template in both the create and update Bug tool schemas. It is guidance, not server-side validation. For a CTV Bug, `description` and `descriptionDocument` still fall back to the standard field if Bug Description is unset. `standardDescription` and `standardDescriptionDocument` always refer to Jira's standard field.
 
 | Input | Jira field | Accepted values |
 | --- | --- | --- |

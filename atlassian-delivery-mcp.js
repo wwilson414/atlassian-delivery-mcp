@@ -541,6 +541,8 @@ async function queryJiraBug(issueKey) {
     labels: fields.labels,
     affectedVersions: fields.versions?.map(({ id, name }) => ({ id, name })),
     ...(isCtv ? {
+      standardDescription: jiraAdfToText(fields.description).trim(),
+      standardDescriptionDocument: fields.description,
       severity: fields[CTV_BUG_FIELDS.severity]?.value,
       stageFound: fields[CTV_BUG_FIELDS.stageFound]?.value,
     } : {}),
@@ -550,16 +552,20 @@ async function queryJiraBug(issueKey) {
 }
 
 function jiraBugFields(projectKey, {
-  summary, description, priority, assigneeAccountId, labels, affectedVersionIds, severity, stageFound,
+  summary, description, standardDescription, priority, assigneeAccountId, labels, affectedVersionIds, severity, stageFound,
 }) {
   const isCtv = projectKey.toUpperCase() === 'CTV';
   if (!isCtv && (severity !== undefined || stageFound !== undefined)) {
     throw new Error('severity and stageFound are only supported for CTV Bugs');
   }
+  if (!isCtv && description !== undefined && standardDescription !== undefined) {
+    throw new Error('description and standardDescription target the same Jira field outside CTV; supply only one');
+  }
   const descriptionField = isCtv ? CTV_BUG_FIELDS.description : 'description';
   return {
     ...(summary !== undefined ? { summary } : {}),
     ...(description !== undefined ? { [descriptionField]: toJiraDescriptionDocument(description) } : {}),
+    ...(standardDescription !== undefined ? { description: toJiraDescriptionDocument(standardDescription) } : {}),
     ...(priority !== undefined ? { priority: { name: priority } } : {}),
     ...(assigneeAccountId !== undefined ? {
       assignee: assigneeAccountId === null ? null : { accountId: assigneeAccountId },
@@ -1305,32 +1311,38 @@ function createMcpServer() {
   );
   registerTool(
     'query_jira_bug',
-    'Read a Jira Bug, including its description, status, priority, assignee, labels, and affected versions. For CTV, also returns severity and stageFound when set.',
+    'Read a Jira Bug, including its description, status, priority, assignee, labels, and affected versions. For CTV, also returns the separate standard Description, severity, and stageFound.',
     z.strictObject({ issueKey: jiraIssueKey.describe('Jira Bug issue key') }),
     ({ issueKey }) => queryJiraBug(issueKey)
   );
   registerTool(
     'create_jira_bug',
-    'Create a Jira Bug. Supply affectedVersionIds if the project requires Affects versions. Write the summary and description in English. Include reproduction steps, expected and actual results in the description when applicable.',
+    'Create a Jira Bug. For CTV, description sets Bug Description; to set the standard Description, call update_jira_bug with standardDescription after creation. Supply affectedVersionIds if the project requires Affects versions. Write the summary and description in English, including reproduction steps, expected and actual results when applicable.',
     z.strictObject({
       projectKey: labelSearchFields.projectKey.unwrap(),
       ...bugFields,
     }),
     createJiraBug
   );
+  const bugUpdateFields = {
+    ...bugFields,
+    summary: bugFields.summary.optional(),
+    description: bugFields.description.optional(),
+    standardDescription: z.string().trim().min(1).optional()
+      .describe('Complete plain-text replacement for the standard Jira Description, not CTV Bug Description. Outside CTV, supply either this or description, not both. Separate lines become Jira paragraphs.'),
+  };
+  const bugUpdateFieldNames = Object.keys(bugUpdateFields);
   registerTool(
     'update_jira_bug',
-    'Update supplied Jira Bug fields only. Description, labels, and affectedVersionIds replace their complete existing values; null assigneeAccountId unassigns. Write Jira content in English.',
+    'Update supplied Jira Bug fields only. Use standardDescription for Jira Description; for CTV, description sets the separate Bug Description. Description fields, labels, and affectedVersionIds replace their complete existing values; null assigneeAccountId unassigns. Write Jira content in English.',
     z.strictObject({
       issueKey: jiraIssueKey.describe('Jira Bug issue key'),
-      ...bugFields,
-      summary: bugFields.summary.optional(),
-      description: bugFields.description.optional(),
+      ...bugUpdateFields,
     }).refine(
-      (args) => Object.keys(bugFields).some((field) => args[field] !== undefined),
+      (args) => bugUpdateFieldNames.some((field) => args[field] !== undefined),
       { message: 'Supply at least one Bug field to update' }
     ).meta({
-      anyOf: Object.keys(bugFields).map((field) => ({ required: [field] })),
+      anyOf: bugUpdateFieldNames.map((field) => ({ required: [field] })),
     }),
     updateJiraBug
   );

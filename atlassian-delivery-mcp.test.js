@@ -16,6 +16,14 @@ function mockHttps() {
     { type: 'paragraph', content: [{ type: 'text', text: 'Preconditions: Start the app.' }] },
     { type: 'paragraph', content: [{ type: 'text', text: 'Steps: Open Search.' }] },
   ] };
+  const legacyDescription = { type: 'doc', version: 1, content: [
+    { type: 'paragraph', content: [{ type: 'text', text: 'Legacy description.' }] },
+  ] };
+  const updatedStandardDescription = { type: 'doc', version: 1, content: [
+    { type: 'paragraph', content: [{ type: 'text', text: 'Updated standard description.' }] },
+    { type: 'paragraph', content: [{ type: 'text', text: 'Additional context.' }] },
+  ] };
+  let ctvStandardDescription = legacyDescription;
   let createdKey;
   let linked = false;
   let executionDefects = [{ id: 210, key: 'TST-10' }];
@@ -167,9 +175,7 @@ function mockHttps() {
         const key = url.pathname.split('/').pop();
         const fields = {
           issuetype: { name: 'Bug' }, project: { key: 'CTV' },
-          description: { type: 'doc', version: 1, content: [
-            { type: 'paragraph', content: [{ type: 'text', text: 'Legacy description.' }] },
-          ] },
+          description: key === 'CTV-8' ? ctvStandardDescription : legacyDescription,
           ...(key === 'CTV-8' ? {
             customfield_14161: ctvDescription,
             customfield_14041: { id: '15772', value: 'Significant Impact' },
@@ -249,8 +255,11 @@ function mockHttps() {
         const validUpdates = [
           { fields: { customfield_14041: { id: '15774' } } },
           { fields: { customfield_14161: ctvDescription, customfield_14079: { id: '15605' } } },
+          { fields: { description: updatedStandardDescription } },
+          { fields: { customfield_14161: ctvDescription, description: updatedStandardDescription } },
         ];
         if (validUpdates.some((expected) => isDeepStrictEqual(body, expected))) {
+          if (body.fields.description !== undefined) ctvStandardDescription = body.fields.description;
           status = 204;
           response = '';
         } else {
@@ -260,6 +269,7 @@ function mockHttps() {
       } else if (options.method === 'PUT' && url.pathname === '/rest/api/3/issue/TST-9') {
         const validUpdates = [
           { fields: { summary: 'Only summary' } },
+          { fields: { description: updatedStandardDescription } },
           { fields: { versions: [{ id: '302' }] } },
           { fields: { versions: [] } },
           { fields: {
@@ -542,6 +552,9 @@ test('Jira Bugs can be listed, read, created, edited, and transitioned', async (
     assert.deepEqual(await call(client, 'update_jira_bug', {
       issueKey: 'TST-9', summary: 'Only summary',
     }), { issueKey: 'TST-9', success: true });
+    assert.deepEqual(await call(client, 'update_jira_bug', {
+      issueKey: 'TST-9', standardDescription: 'Updated standard description.\nAdditional context.',
+    }), { issueKey: 'TST-9', success: true });
     for (const affectedVersionIds of [['302'], []]) {
       assert.deepEqual(await call(client, 'update_jira_bug', {
         issueKey: 'TST-9', affectedVersionIds,
@@ -566,6 +579,7 @@ test('Jira Bugs can be listed, read, created, edited, and transitioned', async (
       ['update_jira_bug_status', { issueKey: 'TST-11', targetStatus: 'Done' }, /not "Bug"/],
       ['update_jira_bug_status', { issueKey: 'TST-9', targetStatus: 'Done' }, /Available statuses: In Progress/],
       ['update_jira_bug', { issueKey: 'TST-9' }, /at least one Bug field/],
+      ['update_jira_bug', { issueKey: 'TST-9', description: 'First', standardDescription: 'Second' }, /target the same Jira field/],
       ['update_jira_bug', { issueKey: 'TST-9', affectedVersionIds: ['1.1'] }, /validation/i],
       ['create_jira_bug', { projectKey: 'TST', summary: 'Missing ID', description: 'Text' }, /check Jira before retrying/],
       ['create_jira_bug', { projectKey: 'TST', summary: 'Forbidden', description: 'Text' }, /HTTP 403.*Creation forbidden/],
@@ -596,6 +610,7 @@ test('CTV Bug tools use CTV custom fields without changing other projects', asyn
     const updateTool = tools.find((tool) => tool.name === 'update_jira_bug');
     assert.ok(createTool);
     assert.ok(updateTool);
+    assert.ok(updateTool.inputSchema.anyOf.some(({ required }) => required.includes('standardDescription')));
     for (const tool of [createTool, updateTool]) {
       assert.match(tool.inputSchema.properties.description.description, /Preconditions:/);
       assert.match(tool.inputSchema.properties.description.description, /Reproducibility \(e\.g\. 3\/5 attempts\):/);
@@ -613,12 +628,26 @@ test('CTV Bug tools use CTV custom fields without changing other projects', asyn
     const bug = await call(client, 'query_jira_bug', { issueKey: 'CTV-8' });
     assert.equal(bug.description, description);
     assert.equal(bug.descriptionDocument.content[1].content[0].text, 'Steps: Open Search.');
+    assert.equal(bug.standardDescription, 'Legacy description.');
     assert.equal(bug.severity, 'Significant Impact');
     assert.equal(bug.stageFound, 'Customer Lab');
     const legacy = await call(client, 'query_jira_bug', { issueKey: 'CTV-7' });
     assert.equal(legacy.description, 'Legacy description.');
 
-    for (const fields of [{ severity: 'Negligible Impact' }, { description, stageFound: 'Production' }]) {
+    const standardDescription = 'Updated standard description.\nAdditional context.';
+    assert.deepEqual(await call(client, 'update_jira_bug', { issueKey: 'CTV-8', standardDescription }), {
+      issueKey: 'CTV-8', success: true,
+    });
+    const updatedBug = await call(client, 'query_jira_bug', { issueKey: 'CTV-8' });
+    assert.equal(updatedBug.description, description);
+    assert.equal(updatedBug.standardDescription, standardDescription);
+    assert.equal(updatedBug.standardDescriptionDocument.content[1].content[0].text, 'Additional context.');
+
+    for (const fields of [
+      { severity: 'Negligible Impact' },
+      { description, stageFound: 'Production' },
+      { description, standardDescription },
+    ]) {
       assert.deepEqual(await call(client, 'update_jira_bug', { issueKey: 'CTV-8', ...fields }), {
         issueKey: 'CTV-8', success: true,
       });
