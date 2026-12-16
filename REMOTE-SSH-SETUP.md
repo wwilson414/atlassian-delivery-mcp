@@ -20,10 +20,30 @@ Remote Copilot Agent
 
 ## 1. Prepare the Windows host
 
-Follow [Install from GitHub Releases](./README.md#install-from-github-releases) on
-Windows. Create `.env` in the npm install prefix (`$mcpHome`), not inside
-`node_modules`. If migrating from a ZIP or source checkout, copy your existing
-`.env` to the new prefix.
+For this Remote-SSH setup, install the `.tgz` into a **fixed Windows directory**.
+Do not use the `npx` command for this setup: `npx` uses its own cache and the VS
+Code extension does not search that cache. The `.tgz` is the package to install;
+`--prefix` is the destination directory:
+
+```powershell
+$packageUrl = 'https://github.com/wwilson414/atlassian-delivery-mcp/releases/download/v0.2.2/atlassian-delivery-mcp-0.2.2.tgz'
+$mcpHome = Join-Path $HOME '.copilot\mcp\atlassian-delivery-mcp'
+$packageName = ([uri]$packageUrl).Segments[-1]
+$package = Join-Path $HOME "Downloads\$packageName"
+
+New-Item -ItemType Directory -Force -Path $mcpHome | Out-Null
+Invoke-WebRequest $packageUrl -OutFile $package
+npm install --prefix $mcpHome $package
+```
+
+Replace `$packageUrl` with the `.tgz` download URL from the chosen
+[GitHub Release](https://github.com/wwilson414/atlassian-delivery-mcp/releases).
+New releases use `atlassian-delivery-mcp-<version>.tgz`; older releases have different filenames.
+The MCP script is installed at
+`$mcpHome\node_modules\@wwilson414\atlassian-delivery-mcp\atlassian-delivery-mcp.js`.
+Create `.env` directly inside `$mcpHome` (alongside `node_modules`), not in the
+download folder or inside `node_modules`. If migrating from a ZIP or source
+checkout, copy your existing `.env` to `$mcpHome`.
 
 The `.env` file needs Jira and Zephyr credentials, plus the HTTP configuration:
 
@@ -45,15 +65,27 @@ node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
 
 Do not put the token in a repository, synchronized settings, or chat. If it has been exposed, generate a new token and update both sides.
 
-Install the standalone VSIX from GitHub Releases in the **local Windows VS Code**.
+Install the **Atlassian Delivery MCP HTTP Server** VSIX from the same release in
+**local Windows VS Code**. This extension starts the HTTP server from the
+installed `.tgz`; it does not contain the MCP server itself.
 Confirm that it appears under **Local - Installed**, not only under the SSH host.
-Set the npm install prefix in local User Settings:
+In local Windows User Settings JSON, set `serverDirectory` to the same `$mcpHome`
+used in the install command. This is the parent folder containing `.env` and
+`node_modules`, **not** the `.tgz` file and not the package folder inside
+`node_modules`:
 
 ```json
-"atlassian-delivery-mcp.serverDirectory": "C:\\Users\\<WindowsUser>\\.copilot\\mcp\\atlassian-delivery-mcp-npm"
+{
+  "atlassian-delivery-mcp.serverDirectory": "C:\\Users\\<WindowsUser>\\.copilot\\mcp\\atlassian-delivery-mcp"
+}
 ```
 
-After VS Code starts, the extension starts the HTTP MCP and monitors its health. When the VS Code extension host exits, the extension stops the MCP process it started. View logs in the Output panel under **Atlassian Delivery MCP**.
+Merge that setting into the existing `{}` in User Settings JSON; do not replace
+other settings. After local Windows VS Code starts, the extension finds the npm
+package under `$mcpHome\node_modules`, sets `MCP_ENV_FILE` to `$mcpHome\.env`,
+starts the HTTP MCP, and monitors its health. When the VS Code extension host
+exits, it stops the MCP process it started. View logs in the Output panel under
+**Atlassian Delivery MCP**.
 
 Check local health:
 

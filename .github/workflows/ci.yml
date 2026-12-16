@@ -57,7 +57,9 @@ jobs:
           fi
           npm version "${RELEASE_TAG#v}" --no-git-tag-version --allow-same-version
       - name: Pack npm tarball
-        run: npm pack --pack-destination "$RUNNER_TEMP"
+        run: |
+          tarball=$(npm pack --pack-destination "$RUNNER_TEMP")
+          mv "$RUNNER_TEMP/$tarball" "$RUNNER_TEMP/atlassian-delivery-mcp-${RELEASE_TAG#v}.tgz"
       - name: Stage companion extension
         run: |
           mkdir -p "$RUNNER_TEMP/release-extension"
@@ -68,12 +70,12 @@ jobs:
           npm version "${RELEASE_TAG#v}" --no-git-tag-version --allow-same-version
           npx --yes @vscode/vsce@3.7.1 package --no-dependencies --allow-missing-repository --skip-license \
             --baseContentUrl "https://github.com/wwilson414/atlassian-delivery-mcp/blob/${RELEASE_TAG}/vscode-extension/" \
-            --out "$RUNNER_TEMP/atlassian-delivery-mcp-${RELEASE_TAG}.vsix"
+            --out "$RUNNER_TEMP/atlassian-delivery-mcp-http-server-${RELEASE_TAG}.vsix"
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "$RELEASE_TAG" \
-            "$RUNNER_TEMP/wwilson414-atlassian-delivery-mcp-${RELEASE_TAG#v}.tgz" \
-            "$RUNNER_TEMP/atlassian-delivery-mcp-${RELEASE_TAG}.vsix" \
+            "$RUNNER_TEMP/atlassian-delivery-mcp-${RELEASE_TAG#v}.tgz" \
+            "$RUNNER_TEMP/atlassian-delivery-mcp-http-server-${RELEASE_TAG}.vsix" \
             --verify-tag --title "$RELEASE_TAG" --generate-notes

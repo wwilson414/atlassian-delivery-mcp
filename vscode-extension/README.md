@@ -1,15 +1,17 @@
-# Atlassian Delivery MCP
+# Atlassian Delivery MCP HTTP Server
 
-This local VS Code UI extension starts Atlassian Delivery MCP in HTTP mode on Windows, including when the active workspace is connected through Remote-SSH.
+This local VS Code UI extension starts and monitors Atlassian Delivery MCP in
+HTTP mode on Windows, including when the active workspace is connected through
+Remote-SSH. The MCP server itself is installed separately from the `.tgz`.
 
 ## Configure
 
-1. [Install the MCP tarball](../README.md#install-from-github-releases) into a dedicated directory on Windows.
-2. Install the standalone VSIX from GitHub Releases with **Extensions: Install from VSIX...** in local Windows VS Code. Its manifest sets `extensionKind` to `ui`.
-3. Set `atlassian-delivery-mcp.serverDirectory` in local User Settings to the npm install prefix (the directory containing `.env`), for example:
+1. Follow [Install to a fixed directory](../README.md#install-to-a-fixed-directory-for-the-vs-code-extension) to download and install the `.tgz` on Windows. Do not use `npx` for extension-managed HTTP startup; the extension does not search the npx cache.
+2. Install `atlassian-delivery-mcp-http-server-v<version>.vsix` from GitHub Releases with **Extensions: Install from VSIX...** in local Windows VS Code. Older releases use `atlassian-delivery-mcp-v<version>.vsix`.
+3. Set `atlassian-delivery-mcp.serverDirectory` in local Windows User Settings to the same npm install prefix used by `npm install --prefix`. This is the parent directory containing `.env` and `node_modules`, not the `.tgz` or a directory inside `node_modules`. For example:
 
    ```json
-   "atlassian-delivery-mcp.serverDirectory": "C:\\Users\\<WindowsUser>\\.copilot\\mcp\\atlassian-delivery-mcp-npm"
+   "atlassian-delivery-mcp.serverDirectory": "C:\\Users\\<WindowsUser>\\.copilot\\mcp\\atlassian-delivery-mcp"
    ```
 
 4. Open VS Code. The extension starts the server after startup, monitors its health, and restarts it if it exits.
@@ -29,7 +31,8 @@ To build the VSIX from the repository root, run:
 
 ```powershell
 Push-Location .\vscode-extension
-npx --yes @vscode/vsce package
+$version = (Get-Content -Raw .\package.json | ConvertFrom-Json).version
+npx --yes @vscode/vsce package --out "atlassian-delivery-mcp-http-server-v$version.vsix"
 Pop-Location
 ```
 

@@ -1,7 +1,7 @@
 {
   "name": "atlassian-delivery-mcp",
-  "displayName": "Atlassian Delivery MCP",
-  "description": "Starts the Atlassian Delivery MCP HTTP server on the local VS Code UI host.",
+  "displayName": "Atlassian Delivery MCP HTTP Server",
+  "description": "Starts and monitors the local Atlassian Delivery MCP HTTP server from Windows VS Code.",
   "version": "1.0.0",
   "publisher": "local",
   "engines": {
@@ -29,7 +29,7 @@
       }
     ],
     "configuration": {
-      "title": "Atlassian Delivery MCP",
+      "title": "Atlassian Delivery MCP HTTP Server",
       "properties": {
         "atlassian-delivery-mcp.serverDirectory": {
           "type": "string",

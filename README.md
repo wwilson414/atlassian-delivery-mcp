@@ -13,48 +13,65 @@ This MCP server connects Jira Cloud, Confluence Cloud, and Zephyr Squad Cloud. I
 
 ### Run directly with npx
 
-For stdio, pass the versioned GitHub Release tarball URL to `npx`. There is no
-separate install step or npm login. Store your credentials in a local
-[`.env` file](#configuration) and set its path before starting the server:
+For local Copilot stdio, pass the versioned GitHub Release tarball URL to `npx`.
+There is no separate install step or npm login. `npx` downloads the tarball and
+dependencies into the npm cache; it does not install them under a fixed
+`serverDirectory`. Store your credentials in a local [`.env` file](#configuration)
+and set its path before starting the server. Use the actual `.tgz` download URL
+from the release; older releases have different filenames:
 
 ```powershell
 $env:MCP_ENV_FILE = 'C:\path\to\mcp-home\.env'
 npx --yes 'https://github.com/wwilson414/atlassian-delivery-mcp/releases/download/v0.2.2/wwilson414-atlassian-delivery-mcp-0.2.2.tgz'
 ```
 
-### Install to a fixed directory
+### Install to a fixed directory for the VS Code extension
 
-Use a fixed install directory for the companion VS Code extension or to run the
-server without downloading the package at startup.
+The companion VS Code extension does not search the `npx` cache. To have it start
+the MCP HTTP server (for example, for Remote-SSH), install the tarball into a
+fixed directory and set `atlassian-delivery-mcp.serverDirectory` to that directory.
 
-Download `wwilson414-atlassian-delivery-mcp-<version>.tgz` from
-[GitHub Releases](https://github.com/wwilson414/atlassian-delivery-mcp/releases).
-No npm login is required. Install the downloaded file into a dedicated directory
-on the machine that runs the MCP. Adjust the archive path for your download:
+Copy the `.tgz` download URL from
+[GitHub Releases](https://github.com/wwilson414/atlassian-delivery-mcp/releases)
+into `$packageUrl` below. New releases name this file `atlassian-delivery-mcp-<version>.tgz`.
+No npm login is required:
 
 ```powershell
-$mcpHome = Join-Path $HOME '.copilot\mcp\atlassian-delivery-mcp-npm'
-$package = Join-Path $HOME 'Downloads\wwilson414-atlassian-delivery-mcp-1.0.1.tgz'
+$packageUrl = 'https://github.com/wwilson414/atlassian-delivery-mcp/releases/download/v0.2.2/atlassian-delivery-mcp-0.2.2.tgz'
+$mcpHome = Join-Path $HOME '.copilot\mcp\atlassian-delivery-mcp'
+$packageName = ([uri]$packageUrl).Segments[-1]
+$package = Join-Path $HOME "Downloads\$packageName"
 New-Item -ItemType Directory -Force -Path $mcpHome | Out-Null
+Invoke-WebRequest $packageUrl -OutFile $package
 npm install --prefix $mcpHome $package
 ```
 
-Create `.env` directly inside `$mcpHome` using [Configuration](#configuration).
-Keep it outside `node_modules` so upgrades do not replace it. To upgrade, download
-the new `.tgz`, run the same install command with the new file, and restart the server.
+`--prefix` is the install destination, not the `.tgz` path. After installation,
+the MCP script is under
+`$mcpHome\node_modules\@wwilson414\atlassian-delivery-mcp`; keep `.env` directly
+in `$mcpHome` (alongside `node_modules`), not inside the package directory.
+Set `serverDirectory` to `$mcpHome`. To upgrade, download a newer `.tgz`, run
+`npm install --prefix $mcpHome $package` again, and restart the server.
 
 For local Copilot, [configure the stdio server](#github-copilot-in-vs-code).
-For Remote-SSH, install the standalone `.vsix` from the same GitHub Release
-in local Windows VS Code and follow the [deployment guide](./REMOTE-SSH-SETUP.md).
-The VSIX is only needed for automatic HTTP startup in local Windows VS Code.
+For Remote-SSH, install the **Atlassian Delivery MCP HTTP Server** VSIX from the
+same GitHub Release in local Windows VS Code and follow the
+[deployment guide](./REMOTE-SSH-SETUP.md). The extension launches the MCP server
+from the fixed install directory. Direct stdio use with `npx` does not need the VSIX.
 
 ## Releases
 
 Pushing a new tag in `v<major>.<minor>.<patch>` format runs CI on Ubuntu and
 Windows. If both test jobs pass, CI creates a public GitHub Release with the npm
-tarball (`.tgz`) and the standalone VSIX. CI takes both versions from the tag.
-It does not publish to an npm registry. Branch pushes, pull requests, and manual
-CI runs only run tests.
+tarball and the companion VSIX:
+
+- `atlassian-delivery-mcp-<version>.tgz`: the MCP server package.
+- `atlassian-delivery-mcp-http-server-v<version>.vsix`: the Windows VS Code extension that launches and monitors the MCP server in HTTP mode.
+
+CI takes both versions from the tag. For every release, it builds the VSIX with
+`vsce` from the extension source at that tag. It does not reuse a prebuilt VSIX
+or publish to an npm registry. Branch pushes, pull requests, and manual CI runs
+only run tests.
 
 After committing the changes, push a new version tag:
 
@@ -64,7 +81,8 @@ git tag v1.0.1
 git push origin v1.0.1
 ```
 
-The npm tarball excludes `.env`, `node_modules`, and the VSIX.
+The generated VSIX is a separate release attachment, not a file committed to Git
+or included in the npm tarball. The tarball also excludes `.env` and `node_modules`.
 
 If the release job fails for a transient reason, rerun the failed jobs. If a
 workflow fix is needed, push a new version tag on the fix; rerunning the old tag
@@ -176,7 +194,7 @@ Add the server to your workspace's `.copilot/mcp-config.json` (create the file i
       "command": "npx",
       "args": [
         "--yes",
-        "https://github.com/wwilson414/atlassian-delivery-mcp/releases/download/v0.2.2/wwilson414-atlassian-delivery-mcp-0.2.2.tgz"
+        "https://github.com/wwilson414/atlassian-delivery-mcp/releases/download/v0.2.2/atlassian-delivery-mcp-0.2.2.tgz"
       ],
       "env": {
         "MCP_ENV_FILE": "C:\\path\\to\\mcp-home\\.env"
