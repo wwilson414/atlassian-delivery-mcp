@@ -67,11 +67,13 @@ Prefer a dedicated tunnel when multiple VS Code windows connect to the same host
    tar.exe -xf $vsix -C $mcpHome --strip-components 2 extension/server/start-ssh-tunnels.js extension/server/start-ssh-tunnels-hidden.vbs
    ```
 
-4. Create one Windows scheduled task running as the same Windows user, triggered at logon. Set the program to `C:\Windows\System32\wscript.exe` and the arguments to the absolute paths below, substituting your actual paths:
+4. Create one Windows scheduled task triggered at logon, running as the Windows user who configured SSH. In the task's **Actions** tab, set **Program/script** to `%SystemRoot%\System32\wscript.exe`. Paste the following as a single line into **Add arguments**, keeping the quotes:
 
    ```text
-   "C:\Users\<WindowsUser>\.copilot\mcp\private-atlassian-mcp\start-ssh-tunnels-hidden.vbs" "C:\Program Files\nodejs\node.exe" "C:\Users\<WindowsUser>\.copilot\mcp\private-atlassian-mcp\start-ssh-tunnels.js" "C:\Users\<WindowsUser>\.ssh\private-atlassian-mcp-hosts.txt" "C:\Windows\System32\OpenSSH\ssh.exe"
+   "%USERPROFILE%\.copilot\mcp\private-atlassian-mcp\start-ssh-tunnels-hidden.vbs" "%ProgramFiles%\nodejs\node.exe" "%USERPROFILE%\.copilot\mcp\private-atlassian-mcp\start-ssh-tunnels.js" "%USERPROFILE%\.ssh\private-atlassian-mcp-hosts.txt" "%SystemRoot%\System32\OpenSSH\ssh.exe"
    ```
+
+   `%USERPROFILE%` resolves to the profile of the account running the task, so do not run it as `SYSTEM`. If Node.js or OpenSSH is installed elsewhere, replace the corresponding quoted path with its actual path.
 
    The wrapper keeps the Node.js console hidden and waits for it to exit, so Task Scheduler tracks and can restart the supervisor. Set the task to run only when the user is logged on, remove the execution time limit, and select **Do not start a new instance**. Start the task once to use it immediately. Check Task Scheduler's last run result if the wrapper cannot launch Node.js.
 
