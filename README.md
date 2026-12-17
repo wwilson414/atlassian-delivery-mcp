@@ -14,8 +14,9 @@ This MCP server connects Jira Cloud, Confluence Cloud, and Zephyr Squad Cloud. I
 Install `private-atlassian-mcp-v<version>.vsix` from
 [GitHub Releases](https://github.com/wwilson414/private-atlassian-mcp/releases)
 in **local Windows VS Code** with **Extensions: Install from VSIX...**. The VSIX
-includes the MCP server and its npm dependencies. Install Node.js separately;
-no separate server package or `npm install` is needed.
+includes the MCP server bundled with its npm dependencies in one JavaScript
+file. Install Node.js separately; no separate server package or `npm install`
+is needed.
 
 In local Windows VS Code, run **private-atlassian-mcp: Configure MCP**
 from the Command Palette. The extension saves credentials in VS Code
@@ -41,7 +42,7 @@ Choose a connection based on where Copilot runs:
 ## Releases
 
 Pushing a new tag in `v<major>.<minor>.<patch>` format runs CI on Ubuntu and
-Windows. Each test job checks syntax, runs tests, and builds the standalone VSIX.
+Windows. Each test job checks syntax, runs tests, builds the standalone VSIX, and tests the packaged server.
 If both jobs pass, CI publishes a single release attachment,
 `private-atlassian-mcp-v<version>.vsix`. The tag sets the version
 for both the extension and the bundled server. The workflow does not publish
@@ -56,8 +57,9 @@ git tag v1.0.0
 git push origin v1.0.0
 ```
 
-The generated VSIX is not committed to Git. It includes production dependencies,
-but does not include credentials, `.env`, or the Node.js runtime.
+The generated VSIX is not committed to Git. It includes the bundled production
+dependencies and their notices, not a `node_modules` directory. It does not
+include credentials, `.env`, or the Node.js runtime.
 
 If the release job fails for a transient reason, rerun the failed jobs. If a
 workflow fix is needed, push a new version tag on the fix; rerunning the old tag
@@ -91,7 +93,7 @@ All content written to Jiraâ€”summaries, descriptions, comments, and test stepsâ
 ## Running
 
 To run from a source checkout without the extension, install dependencies
-with `npm install` and launch in stdio mode:
+with `npm install --omit=dev` and launch in stdio mode:
 
 ```powershell
 node .\private-atlassian-mcp.js

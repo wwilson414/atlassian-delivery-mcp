@@ -32,7 +32,12 @@ jobs:
       - name: Run tests
         run: npm test
       - name: Verify standalone VSIX packaging
-        run: npm run package:vsix
+        shell: bash
+        run: |
+          npm run package:vsix -- 0.0.0 "$RUNNER_TEMP/private-atlassian-mcp.vsix"
+          python -m zipfile -e "$RUNNER_TEMP/private-atlassian-mcp.vsix" "$RUNNER_TEMP/mcp-vsix"
+          test ! -d "$RUNNER_TEMP/mcp-vsix/extension/server/node_modules"
+          MCP_TEST_SERVER_FILE="$RUNNER_TEMP/mcp-vsix/extension/server/private-atlassian-mcp.js" node --test private-atlassian-mcp.test.js
 
   release:
     name: Publish standalone VSIX to GitHub Releases
@@ -52,6 +57,8 @@ jobs:
         uses: actions/setup-node@v7
         with:
           node-version: 24
+      - name: Install build dependencies
+        run: npm install
       - name: Package VS Code extension
         run: |
           npm run package:vsix -- "${RELEASE_TAG#v}" "$RUNNER_TEMP/private-atlassian-mcp-${RELEASE_TAG}.vsix"

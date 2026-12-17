@@ -32,5 +32,8 @@
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@atlassian/atlassian-jwt": "^2.2.0",
     "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
   }
 }

@@ -26,7 +26,7 @@ VS Code and enter your credentials and [HTTP bearer token](./README.md#http-mode
 Do not put the token in a repository, synchronized settings, or chat. If it has been exposed, generate a new token and update both sides.
 
 Install the **private-atlassian-mcp** VSIX in **local Windows
-VS Code**. The VSIX contains the server and its dependencies.
+VS Code**. The VSIX contains the bundled server and does not require `npm install`.
 For subsequent updates, follow [Install updates](./vscode-extension/README.md#install-updates).
 Confirm that it appears under **Local - Installed**, not only under the SSH host.
 After configuration, the extension launches the bundled server and monitors its

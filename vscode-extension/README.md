@@ -2,7 +2,8 @@
 
 This local VS Code UI extension starts and monitors `private-atlassian-mcp` in
 HTTP mode on Windows, including when the active workspace is connected through
-Remote-SSH. The VSIX includes the server and its npm dependencies.
+Remote-SSH. The VSIX bundles the server and its production dependencies in a
+single JavaScript file; users do not need to install them separately.
 
 ## Configure
 
@@ -40,6 +41,7 @@ host uses the server in the source checkout.
 To build the VSIX from the repository root, run:
 
 ```powershell
+npm install
 npm run package:vsix
 ```
 

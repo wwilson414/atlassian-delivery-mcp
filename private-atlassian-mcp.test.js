@@ -449,7 +449,8 @@ function mockHttps() {
   };
 }
 
-const serverFile = path.join(__dirname, 'private-atlassian-mcp.js');
+const serverFile = path.resolve(process.env.MCP_TEST_SERVER_FILE ?? path.join(__dirname, 'private-atlassian-mcp.js'));
+const { version: serverVersion } = require(path.join(path.dirname(serverFile), 'package.json'));
 const serverScript = `(${mockHttps.toString()})(); require(${JSON.stringify(serverFile)});`;
 const testEnv = {
   ...process.env,
@@ -492,6 +493,7 @@ test('stdio registers tools, validates arguments, and preserves tool behavior', 
   try {
     await client.connect(transport);
     assert.equal(client.getServerVersion()?.name, 'private-atlassian-mcp');
+    assert.equal(client.getServerVersion()?.version, serverVersion);
     const { tools } = await client.listTools();
     checkCreateSchema(tools);
     const status = tools.find((tool) => tool.name === 'update_zephyr_executions');
