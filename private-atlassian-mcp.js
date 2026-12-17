@@ -5,7 +5,7 @@ const path = require('path');
 const https = require('https');
 const http = require('http');
 const crypto = require('crypto');
-const jwt = require('atlassian-jwt');
+const jwt = require('@atlassian/atlassian-jwt');
 const { McpServer } = require('@modelcontextprotocol/sdk/server/mcp.js');
 const { StdioServerTransport } = require('@modelcontextprotocol/sdk/server/stdio.js');
 const { StreamableHTTPServerTransport } = require('@modelcontextprotocol/sdk/server/streamableHttp.js');
@@ -206,10 +206,27 @@ async function updateConfluencePage({ pageId, title, body, version, message }) {
 }
 
 async function zephyrRequest(env, subPath, method = 'GET', body = null) {
+  return zephyrRequestWithPath(
+    env,
+    `${ZEPHYR_BASE_PATH}${subPath}`,
+    method,
+    body
+  );
+}
+
+async function zephyrRequestAtVersion(env, apiVersion, subPath, method = 'GET', body = null) {
+  return zephyrRequestWithPath(
+    env,
+    `/connect/public/rest/api/${apiVersion}${subPath}`,
+    method,
+    body
+  );
+}
+
+async function zephyrRequestWithPath(env, fullPath, method, body) {
   if (!env.USER_ACCOUNT_ID || !env.ZEPHYR_ACCESS_KEY || !env.ZEPHYR_SECRET_KEY) {
     throw new Error('Missing USER_ACCOUNT_ID, ZEPHYR_ACCESS_KEY, or ZEPHYR_SECRET_KEY configuration');
   }
-  const fullPath = `${ZEPHYR_BASE_PATH}${subPath}`;
   const qshPath = fullPath.startsWith('/connect/')
     ? fullPath.slice('/connect'.length)
     : fullPath;
@@ -911,6 +928,142 @@ async function createZephyrCycleWithStoryTests(projectKey, versionId, cycleName,
   };
 }
 
+async function createZephyrCycleFolderWithTests({
+  projectKey,
+  versionId,
+  cycleName,
+  folderName,
+  issueKeys = [],
+  description,
+}) {
+  if (!/^[A-Za-z][A-Za-z0-9_]*$/.test(projectKey)) {
+    throw new Error(`Invalid Jira project key: ${projectKey}`);
+  }
+  if (!/^(?:-1|\d+)$/.test(String(versionId))) {
+    throw new Error(`Invalid versionId: ${versionId}`);
+  }
+  if (typeof cycleName !== 'string' || !cycleName.trim()) {
+    throw new Error('cycleName must be a non-empty string');
+  }
+  if (typeof folderName !== 'string' || !folderName.trim()) {
+    throw new Error('folderName must be a non-empty string');
+  }
+  if (!Array.isArray(issueKeys)) {
+    throw new Error('issueKeys must be an array of Jira Test issue keys');
+  }
+  if (new Set(issueKeys).size !== issueKeys.length) {
+    throw new Error('issueKeys must not contain duplicates');
+  }
+  for (const [index, issueKey] of issueKeys.entries()) {
+    if (typeof issueKey !== 'string' || !/^[A-Za-z][A-Za-z0-9_]*-\d+$/.test(issueKey)) {
+      throw new Error(`Invalid Jira issue key at issueKeys[${index}]: ${issueKey}`);
+    }
+  }
+  if (description !== undefined && typeof description !== 'string') {
+    throw new Error('description must be a string');
+  }
+
+  const env = getEnv();
+  const resolved = await resolveCycleByName(env, projectKey, cycleName, versionId);
+  const testDetails = await Promise.all(issueKeys.map((key) => getZephyrTestIssueDetails(key)));
+  for (const [index, test] of testDetails.entries()) {
+    if (String(test.projectId) !== String(resolved.projectId)) {
+      throw new Error(
+        `Jira Test "${issueKeys[index]}" belongs to a different project than "${projectKey}"`
+      );
+    }
+  }
+
+  const name = folderName.trim();
+  const { projectId, versionId: resolvedVersionId, cycleId } = resolved;
+  const folderQuery = buildQuery({ projectId, versionId: resolvedVersionId, cycleId });
+  const findMatchingFolders = async () => {
+    const { body } = await zephyrRequest(env, `/folders?${folderQuery}`);
+    if (!Array.isArray(body) || body.some((folder) => typeof folder?.name !== 'string')) {
+      throw new Error(`Zephyr returned an invalid folder list for cycle "${resolved.cycleName}"`);
+    }
+    return body.filter((folder) => folder.name.trim().toLowerCase() === name.toLowerCase());
+  };
+  const existingFolders = await findMatchingFolders();
+  if (existingFolders.length > 0) {
+    const existingId = existingFolders[0].id;
+    throw new Error(
+      `Folder "${name}" already exists in cycle "${resolved.cycleName}"` +
+      (existingId ? ` (folderId: ${existingId})` : '')
+    );
+  }
+
+  const folderRequest = {
+    name,
+    description: description ?? '',
+    projectId: Number(projectId),
+    versionId: Number(resolvedVersionId),
+    cycleId: String(cycleId),
+    clearCustomFieldsFlag: true,
+  };
+  const folderResponse = await zephyrRequestAtVersion(
+    env,
+    '3.0',
+    '/folder',
+    'POST',
+    folderRequest
+  );
+  if (folderResponse.body?.success === false) {
+    throw new Error(`Zephyr rejected creation of folder "${name}"`);
+  }
+
+  const isFolderId = (id) =>
+    (typeof id === 'string' || typeof id === 'number') && String(id).trim() !== '';
+  let folderId = folderResponse.body?.id ?? folderResponse.body?.folder?.id;
+  if (!isFolderId(folderId)) {
+    const unverified = `Folder "${name}" may have been created, but its ID could not be verified`;
+    let matches;
+    try {
+      matches = await findMatchingFolders();
+    } catch (error) {
+      throw new Error(`${unverified}: ${error.message}`, { cause: error });
+    }
+    if (matches.length !== 1 || !isFolderId(matches[0].id)) {
+      throw new Error(`${unverified}: expected one matching folder with an ID`);
+    }
+    folderId = matches[0].id;
+  }
+
+  const folder = {
+    projectKey,
+    cycleName: resolved.cycleName,
+    cycleId,
+    versionId: String(resolvedVersionId),
+    folderName: name,
+    folderId: String(folderId),
+    issueKeys,
+    success: true,
+  };
+  if (issueKeys.length === 0) return folder;
+
+  const addTestsRequest = {
+    issues: issueKeys,
+    versionId: Number(resolvedVersionId),
+    projectId: Number(projectId),
+    method: '1',
+    folderId: String(folderId),
+  };
+  try {
+    const addTestsResponse = await zephyrRequest(
+      env,
+      `/executions/add/cycle/${encodeURIComponent(cycleId)}`,
+      'POST',
+      addTestsRequest
+    );
+    return { ...folder, zephyrResponse: addTestsResponse.body };
+  } catch (error) {
+    throw new Error(
+      `Folder "${name}" was created (folderId: ${folderId}), ` +
+      `but adding tests to cycle "${resolved.cycleName}" failed: ${error.message}`
+    );
+  }
+}
+
 async function updateJiraIssueStatus(issueKey, targetStatus, issueType) {
   const env = getEnv();
   const encodedIssueKey = encodeURIComponent(issueKey);
@@ -1164,7 +1317,7 @@ async function updateExecutions(projectKey, cycleName, issueKeys, statusLabel) {
 
 // ── MCP Server 注册 ──────────────────────────────────────────────────────────
 function createMcpServer() {
-  const server = new McpServer({ name: 'atlassian-delivery-mcp', version });
+  const server = new McpServer({ name: 'private-atlassian-mcp', version });
 
   function registerTool(name, description, inputSchema, handler) {
     server.registerTool(name, { description, inputSchema }, async (args) => {
@@ -1457,6 +1610,25 @@ function createMcpServer() {
     }),
     ({ projectKey, versionId, cycleName, storyKey }) =>
       createZephyrCycleWithStoryTests(projectKey, versionId, cycleName, storyKey)
+  );
+  registerTool(
+    'create_zephyr_cycle_folder_with_tests',
+    'Create a folder under an existing Zephyr Squad cycle and optionally add Jira Test issues as unexecuted executions.',
+    z.strictObject({
+      projectKey: z.string().regex(/^[A-Za-z][A-Za-z0-9_]*$/)
+        .describe('Jira project key, e.g. "CTV"'),
+      versionId: z.string().regex(/^(?:-1|\d+)$/)
+        .describe('Jira version ID for the existing cycle, or "-1" for Unscheduled'),
+      cycleName: z.string().trim().min(1)
+        .describe('Existing Zephyr Squad cycle name'),
+      folderName: z.string().trim().min(1).max(255)
+        .describe('Name of the new folder inside the existing cycle'),
+      issueKeys: z.array(jiraIssueKey).max(100).optional()
+        .describe('Jira Test issue keys to add. Omit or pass an empty array to create an empty folder.'),
+      description: z.string().optional()
+        .describe('Optional folder description'),
+    }),
+    (args) => createZephyrCycleFolderWithTests(args)
   );
   registerTool(
     'update_jira_test_status',

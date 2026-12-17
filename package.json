@@ -1,14 +1,14 @@
 {
-  "name": "@wwilson414/atlassian-delivery-mcp",
+  "name": "@wwilson414/private-atlassian-mcp",
   "version": "1.0.0",
   "private": true,
   "description": "MCP server for Jira Cloud, Confluence Cloud, and Zephyr Squad Cloud.",
-  "main": "atlassian-delivery-mcp.js",
+  "main": "private-atlassian-mcp.js",
   "bin": {
-    "atlassian-delivery-mcp": "atlassian-delivery-mcp.js"
+    "private-atlassian-mcp": "private-atlassian-mcp.js"
   },
   "files": [
-    "atlassian-delivery-mcp.js",
+    "private-atlassian-mcp.js",
     "start-http.ps1",
     "start-ssh-tunnels.js",
     "start-ssh-tunnels-hidden.vbs",
@@ -17,7 +17,7 @@
   ],
   "repository": {
     "type": "git",
-    "url": "https://github.com/wwilson414/atlassian-delivery-mcp.git"
+    "url": "https://github.com/wwilson414/private-atlassian-mcp.git"
   },
   "scripts": {
     "test": "node --test"
@@ -28,7 +28,7 @@
   "type": "commonjs",
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
-    "atlassian-jwt": "^2.0.3",
+    "@atlassian/atlassian-jwt": "^2.2.0",
     "zod": "^4.6.7"
   }
 }

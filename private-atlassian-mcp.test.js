@@ -30,6 +30,7 @@ function mockHttps() {
   let linked = false;
   let executionDefects = [{ id: 210, key: 'TST-10' }];
   let emptyExecutionDefects = [];
+  const cycleFolders = [];
 
   https.request = (options, callback) => {
     const request = new EventEmitter();
@@ -351,6 +352,77 @@ function mockHttps() {
           response = {};
         }
       } else if (
+        options.method === 'GET' &&
+        url.pathname === '/connect/public/rest/api/1.0/cycles/search'
+      ) {
+        if (url.searchParams.get('projectId') !== '100' || url.searchParams.get('versionId') !== '301') {
+          status = 400;
+          response = { error: 'Unexpected cycle search' };
+        } else {
+          response = { 'cycle-1': { id: 'cycle-1', name: 'DVT' }, recordsCount: 1 };
+        }
+      } else if (
+        options.method === 'GET' &&
+        url.pathname === '/connect/public/rest/api/1.0/folders'
+      ) {
+        if (url.search !== '?cycleId=cycle-1&projectId=100&versionId=301') {
+          status = 400;
+          response = { error: 'Unexpected folder search' };
+        } else {
+          response = cycleFolders;
+        }
+      } else if (
+        options.method === 'POST' &&
+        url.pathname === '/connect/public/rest/api/3.0/folder'
+      ) {
+        const ids = { Smoke: 'folder-1', Partial: 'folder-fail', 'MCP-Test': 'folder-empty' };
+        const expected = {
+          name: body?.name,
+          description: body?.name === 'Smoke' ? 'Smoke test folder' : '',
+          projectId: 100,
+          versionId: 301,
+          cycleId: 'cycle-1',
+          clearCustomFieldsFlag: true,
+        };
+        if (!body || options.headers['Content-Type'] !== 'application/json') {
+          status = 400;
+          response = { clientMessage: 'Json Object is required.', errorCode: 152 };
+        } else if (
+          options.host !== 'prod-api.zephyr4jiracloud.com' ||
+          url.search || !isDeepStrictEqual(body, expected)
+        ) {
+          status = 400;
+          response = { error: 'Unexpected folder request' };
+        } else if (cycleFolders.some((folder) => folder.name.toLowerCase() === body.name.toLowerCase())) {
+          status = 409;
+          response = { error: 'Unexpected duplicate create request' };
+        } else {
+          if (Object.hasOwn(ids, body.name)) {
+            cycleFolders.push({ id: ids[body.name], name: body.name });
+          }
+          response = { success: true };
+        }
+      } else if (
+        options.method === 'POST' &&
+        url.pathname === '/connect/public/rest/api/1.0/executions/add/cycle/cycle-1'
+      ) {
+        const folderId = body?.folderId === 'folder-fail' ? 'folder-fail' : 'folder-1';
+        if (url.search || options.headers['Content-Type'] !== 'application/json' || !isDeepStrictEqual(body, {
+          issues: ['TST-2'],
+          versionId: 301,
+          projectId: 100,
+          method: '1',
+          folderId,
+        })) {
+          status = 400;
+          response = { error: 'Unexpected add-tests request' };
+        } else if (folderId === 'folder-fail') {
+          status = 500;
+          response = { error: 'Execution creation failed' };
+        } else {
+          response = { message: 'Tests added' };
+        }
+      } else if (
         options.method === 'POST' &&
         url.pathname === '/connect/public/rest/api/1.0/teststep/200'
       ) {
@@ -377,7 +449,7 @@ function mockHttps() {
   };
 }
 
-const serverFile = path.join(__dirname, 'atlassian-delivery-mcp.js');
+const serverFile = path.join(__dirname, 'private-atlassian-mcp.js');
 const serverScript = `(${mockHttps.toString()})(); require(${JSON.stringify(serverFile)});`;
 const testEnv = {
   ...process.env,
@@ -419,11 +491,15 @@ test('stdio registers tools, validates arguments, and preserves tool behavior', 
   });
   try {
     await client.connect(transport);
+    assert.equal(client.getServerVersion()?.name, 'private-atlassian-mcp');
     const { tools } = await client.listTools();
     checkCreateSchema(tools);
     const status = tools.find((tool) => tool.name === 'update_zephyr_executions');
     assert.ok(status);
     assert.deepEqual(status.inputSchema.properties.status.enum, ['pass', 'fail', 'wip', 'blocked', 'unexecuted']);
+    const folderTool = tools.find((tool) => tool.name === 'create_zephyr_cycle_folder_with_tests');
+    assert.ok(folderTool);
+    assert.equal(folderTool.inputSchema.properties.issueKeys.items.pattern, '^[A-Za-z][A-Za-z0-9_]*-\\d+$');
 
     for (const args of [
       { ...createArgs, projectKey: 'TST', extra: true },
@@ -470,6 +546,86 @@ test('stdio registers tools, validates arguments, and preserves tool behavior', 
     });
     assert.equal(crossProject.issueKey, 'TST-2');
     assert.equal(crossProject.success, true);
+  } finally {
+    await client.close();
+  }
+});
+
+test('creates a folder in an existing Zephyr cycle with or without Jira Tests', async () => {
+  const client = new Client({ name: 'cycle-folder-test', version: '1.0.0' });
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: ['-e', serverScript],
+    env: { ...testEnv, MCP_TRANSPORT: 'stdio' },
+    stderr: 'inherit',
+  });
+  try {
+    await client.connect(transport);
+    const args = {
+      projectKey: 'TST',
+      versionId: '301',
+      cycleName: 'DVT',
+      folderName: 'Smoke',
+      issueKeys: ['TST-2'],
+      description: 'Smoke test folder',
+    };
+    const result = await call(client, 'create_zephyr_cycle_folder_with_tests', args);
+    assert.deepEqual(result, {
+      projectKey: 'TST',
+      cycleName: 'DVT',
+      cycleId: 'cycle-1',
+      versionId: '301',
+      folderName: 'Smoke',
+      folderId: 'folder-1',
+      issueKeys: ['TST-2'],
+      success: true,
+      zephyrResponse: { message: 'Tests added' },
+    });
+
+    const emptyFolder = {
+      projectKey: 'TST',
+      versionId: '301',
+      cycleName: 'DVT',
+      folderName: 'MCP-Test',
+    };
+    assert.deepEqual(await call(client, 'create_zephyr_cycle_folder_with_tests', emptyFolder), {
+      ...emptyFolder,
+      cycleId: 'cycle-1',
+      folderId: 'folder-empty',
+      issueKeys: [],
+      success: true,
+    });
+
+    const existing = await client.callTool({
+      name: 'create_zephyr_cycle_folder_with_tests',
+      arguments: { ...emptyFolder, folderName: 'mcp-test' },
+    });
+    assert.equal(existing.isError, true);
+    assert.match(existing.content[0].text, /already exists in cycle "DVT" \(folderId: folder-empty\)/);
+
+    const unverified = await client.callTool({
+      name: 'create_zephyr_cycle_folder_with_tests',
+      arguments: { ...args, folderName: 'Unverified', description: undefined },
+    });
+    assert.equal(unverified.isError, true);
+    assert.match(unverified.content[0].text, /may have been created, but its ID could not be verified/);
+
+    const duplicate = await client.callTool({
+      name: 'create_zephyr_cycle_folder_with_tests',
+      arguments: { ...args, issueKeys: ['TST-2', 'TST-2'] },
+    });
+    assert.equal(duplicate.isError, true);
+    assert.match(duplicate.content[0].text, /issueKeys must not contain duplicates/);
+
+    const partial = await client.callTool({
+      name: 'create_zephyr_cycle_folder_with_tests',
+      arguments: { ...args, folderName: 'Partial', description: undefined },
+    });
+    assert.equal(partial.isError, true);
+    assert.match(
+      partial.content[0].text,
+      /Folder "Partial" was created \(folderId: folder-fail\), but adding tests.*Execution creation failed/
+    );
   } finally {
     await client.close();
   }
@@ -895,7 +1051,7 @@ async function waitForHealth(port, child, getStderr) {
 }
 
 test('reports a missing explicitly configured .env file', async (t) => {
-  const directory = await mkdtemp(path.join(os.tmpdir(), 'atlassian-delivery-mcp-'));
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'private-atlassian-mcp-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const result = spawnSync(process.execPath, [serverFile], {
     env: { ...testEnv, MCP_TRANSPORT: 'stdio', MCP_ENV_FILE: path.join(directory, 'missing.env') },
@@ -910,7 +1066,7 @@ test('reports a missing explicitly configured .env file', async (t) => {
 test('HTTP transport reads an external .env and preserves tool behavior', async (t) => {
   const port = await availablePort();
   const token = 'test-token-with-at-least-thirty-two-bytes';
-  const directory = await mkdtemp(path.join(os.tmpdir(), 'atlassian-delivery-mcp-'));
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'private-atlassian-mcp-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const envFile = path.join(directory, 'MCP config.env');
   await writeFile(envFile, `MCP_HTTP_TOKEN=${token}\nMCP_HTTP_PORT=invalid\n`);

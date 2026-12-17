@@ -1,4 +1,4 @@
-# atlassian-delivery-mcp
+# private-atlassian-mcp
 
 This MCP server connects Jira Cloud, Confluence Cloud, and Zephyr Squad Cloud. It uses Jira REST API for Jira issues, Confluence REST API for pages, and Zephyr Squad REST API for cycles, executions, and test steps. It is for **Zephyr Squad**, not Zephyr Scale.
 
@@ -11,34 +11,52 @@ This MCP server connects Jira Cloud, Confluence Cloud, and Zephyr Squad Cloud. I
 
 ## Install from GitHub Releases
 
-### Run directly with npx
+Choose a deployment based on where Copilot will use the MCP:
 
-For local Copilot stdio, pass the versioned GitHub Release tarball URL to `npx`.
+| Scenario | Windows setup | Copilot configuration |
+| -------- | ------------- | --------------------- |
+| Local only | Start a local stdio process with `npx`; no VSIX required | Configure [local stdio](#local-stdio-configuration) in Windows |
+| Remote only | Follow the [Remote-SSH deployment guide](./REMOTE-SSH-SETUP.md) | Configure [remote HTTP](./REMOTE-SSH-SETUP.md#3-configure-copilot-mcp-on-the-remote-host) on the SSH host; no local Copilot MCP entry is required |
+| Local and remote | Use the same Windows server and SSH tunnel as remote-only | Configure [local HTTP](#local-http-configuration) in Windows and [remote HTTP](./REMOTE-SSH-SETUP.md#3-configure-copilot-mcp-on-the-remote-host) on the SSH host |
+
+In both HTTP scenarios, the `private-atlassian-mcp-httpserver` VS Code extension
+starts and monitors one HTTP server on Windows. The local and remote Copilot
+clients connect to that same server through different URLs.
+`private-atlassian-mcp-httpserver.serverDirectory` belongs in **local Windows
+VS Code User Settings**, not in `mcp-config.json`.
+
+### Run directly with npx (local stdio only)
+
+**This setup is for local Copilot only.** Copilot launches the MCP process on
+the same machine and communicates over stdio. This command does not start an
+HTTP listener, so a Remote-SSH Copilot session cannot use it to connect back to
+Windows. For that setup, follow the [Remote-SSH deployment guide](./REMOTE-SSH-SETUP.md).
+
+Pass the versioned GitHub Release tarball URL to `npx`.
 There is no separate install step or npm login. `npx` downloads the tarball and
 dependencies into the npm cache; it does not install them under a fixed
 `serverDirectory`. Store your credentials in a local [`.env` file](#configuration)
-and set its path before starting the server. Use the actual `.tgz` download URL
-from the release; older releases have different filenames:
+and set its path before starting the server. Replace `<release-tarball-url>`
+with the download URL for `private-atlassian-mcp-<version>.tgz`:
 
 ```powershell
 $env:MCP_ENV_FILE = 'C:\path\to\mcp-home\.env'
-npx --yes 'https://github.com/wwilson414/atlassian-delivery-mcp/releases/download/v0.2.2/wwilson414-atlassian-delivery-mcp-0.2.2.tgz'
+npx --yes '<release-tarball-url>'
 ```
 
 ### Install to a fixed directory for the VS Code extension
 
-The companion VS Code extension does not search the `npx` cache. To have it start
-the MCP HTTP server (for example, for Remote-SSH), install the tarball into a
-fixed directory and set `atlassian-delivery-mcp.serverDirectory` to that directory.
+The companion VS Code extension does not search the `npx` cache. Install the
+tarball to a fixed directory before [configuring the extension](./REMOTE-SSH-SETUP.md#1-prepare-the-windows-host).
 
 Copy the `.tgz` download URL from
-[GitHub Releases](https://github.com/wwilson414/atlassian-delivery-mcp/releases)
-into `$packageUrl` below. New releases name this file `atlassian-delivery-mcp-<version>.tgz`.
+[GitHub Releases](https://github.com/wwilson414/private-atlassian-mcp/releases)
+into `$packageUrl` below. New releases name this file `private-atlassian-mcp-<version>.tgz`.
 No npm login is required:
 
 ```powershell
-$packageUrl = 'https://github.com/wwilson414/atlassian-delivery-mcp/releases/download/v0.2.2/atlassian-delivery-mcp-0.2.2.tgz'
-$mcpHome = Join-Path $HOME '.copilot\mcp\atlassian-delivery-mcp'
+$packageUrl = '<release-tarball-url>'
+$mcpHome = Join-Path $HOME '.copilot\mcp\private-atlassian-mcp'
 $packageName = ([uri]$packageUrl).Segments[-1]
 $package = Join-Path $HOME "Downloads\$packageName"
 New-Item -ItemType Directory -Force -Path $mcpHome | Out-Null
@@ -48,16 +66,15 @@ npm install --prefix $mcpHome $package
 
 `--prefix` is the install destination, not the `.tgz` path. After installation,
 the MCP script is under
-`$mcpHome\node_modules\@wwilson414\atlassian-delivery-mcp`; keep `.env` directly
-in `$mcpHome` (alongside `node_modules`), not inside the package directory.
-Set `serverDirectory` to `$mcpHome`. To upgrade, download a newer `.tgz`, run
+`$mcpHome\node_modules\@wwilson414\private-atlassian-mcp`; keep `.env` directly
+in `$mcpHome` (alongside `node_modules`), not inside the package directory. If
+migrating from a ZIP or source checkout, copy your existing `.env` there.
+To upgrade, download a newer `.tgz`, run
 `npm install --prefix $mcpHome $package` again, and restart the server.
-
-For local Copilot, [configure the stdio server](#github-copilot-in-vs-code).
-For Remote-SSH, install the **Atlassian Delivery MCP HTTP Server** VSIX from the
-same GitHub Release in local Windows VS Code and follow the
-[deployment guide](./REMOTE-SSH-SETUP.md). The extension launches the MCP server
-from the fixed install directory. Direct stdio use with `npx` does not need the VSIX.
+If upgrading from the old npm package name, you can reuse your existing
+`$mcpHome` and `.env`. Update any launcher or scheduled task that points into
+the old package directory. If you also use the VS Code extension, follow its
+[migration steps](./vscode-extension/README.md#migrate-from-a-previous-extension).
 
 ## Releases
 
@@ -65,8 +82,8 @@ Pushing a new tag in `v<major>.<minor>.<patch>` format runs CI on Ubuntu and
 Windows. If both test jobs pass, CI creates a public GitHub Release with the npm
 tarball and the companion VSIX:
 
-- `atlassian-delivery-mcp-<version>.tgz`: the MCP server package.
-- `atlassian-delivery-mcp-http-server-v<version>.vsix`: the Windows VS Code extension that launches and monitors the MCP server in HTTP mode.
+- `private-atlassian-mcp-<version>.tgz`: the MCP server package.
+- `private-atlassian-mcp-httpserver-v<version>.vsix`: the Windows VS Code extension that launches and monitors the MCP server in HTTP mode.
 
 CI takes both versions from the tag. For every release, it builds the VSIX with
 `vsce` from the extension source at that tag. It does not reuse a prebuilt VSIX
@@ -101,7 +118,7 @@ npm pack --dry-run
 ## Configuration
 
 Create a `.env` file at the npm install prefix, or beside
-`atlassian-delivery-mcp.js` when running from a source checkout:
+`private-atlassian-mcp.js` when running from a source checkout:
 
 ```dotenv
 JIRA_EMAIL=your-jira-email
@@ -115,11 +132,12 @@ MCP_HTTP_TOKEN=replace-with-a-random-secret-at-least-32-bytes
 MCP_HTTP_PORT=3000
 ```
 
-For npm installs, set `MCP_ENV_FILE` to the absolute path of this file when
-launching the server. If set, the file must exist. Without `MCP_ENV_FILE`, the
-server looks for `.env` beside the script as before. You can also provide
-credentials entirely through environment variables, which take precedence over
-file values. Do not commit credentials.
+For manual npm or npx launches, set `MCP_ENV_FILE` to the absolute path of this
+file. The VS Code extension sets it automatically from `serverDirectory` when
+that directory contains `.env`, unless the process already has `MCP_ENV_FILE`.
+If explicitly set, the file must exist. Otherwise the server looks for `.env`
+beside its script. You can also provide credentials entirely through environment
+variables, which take precedence over file values. Do not commit credentials.
 
 Confluence uses the same `JIRA_EMAIL` and `JIRA_API_TOKEN` as Jira; no additional credentials are required. The account must have the necessary Confluence access and space permissions.
 
@@ -131,70 +149,77 @@ From a terminal, run the installed command in stdio mode:
 
 ```powershell
 $env:MCP_ENV_FILE = Join-Path $mcpHome '.env'
-& (Join-Path $mcpHome 'node_modules\.bin\atlassian-delivery-mcp.cmd')
+& (Join-Path $mcpHome 'node_modules\.bin\private-atlassian-mcp.cmd')
 ```
 
-For a source checkout, run `node atlassian-delivery-mcp.js` after installing dependencies.
+For a source checkout, run `node private-atlassian-mcp.js` after installing dependencies.
 
-### HTTP mode for Remote-SSH
+### HTTP mode for local and Remote-SSH Copilot
 
-HTTP mode uses MCP Streamable HTTP, requires `MCP_HTTP_TOKEN`, and listens only on `127.0.0.1`. Generate a token and keep it in the local `.env` file:
+HTTP mode uses MCP Streamable HTTP and listens only on `127.0.0.1`.
+Generate a random token and save it as `MCP_HTTP_TOKEN` in the Windows server's `.env`:
 
 ```powershell
 node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
 ```
 
-For manual startup, set `MCP_TRANSPORT` and run the installed command:
+Use the [Windows VS Code extension](./REMOTE-SSH-SETUP.md#1-prepare-the-windows-host)
+for automatic startup. To run the server manually **instead**, set
+`MCP_TRANSPORT` and run the installed command:
 
 ```powershell
 $env:MCP_ENV_FILE = Join-Path $mcpHome '.env'
 $env:MCP_TRANSPORT = "http"
-& (Join-Path $mcpHome 'node_modules\.bin\atlassian-delivery-mcp.cmd')
+& (Join-Path $mcpHome 'node_modules\.bin\private-atlassian-mcp.cmd')
 ```
 
-For automatic startup inside VS Code on Windows, install the companion local UI extension in [vscode-extension](./vscode-extension/README.md). It starts the HTTP server after VS Code startup and monitors/restarts it while the extension host is active. This also works with a Remote-SSH workspace because the extension runs on the UI side.
+#### Local HTTP configuration
 
-For each Remote-SSH host that should reach this Windows server, add a reverse forward to that host's entry in `%USERPROFILE%\.ssh\config`:
-
-```sshconfig
-RemoteForward 127.0.0.1:18765 127.0.0.1:3000
-ServerAliveInterval 30
-ServerAliveCountMax 3
-```
-
-The SSH connection creates the tunnel and restores it when VS Code reconnects. The remote MCP client uses `http://127.0.0.1:18765/mcp`. Configure it in the remote Copilot user's `mcp-config.json`:
+On Windows, merge this entry into the `mcpServers` object in the local Copilot
+user configuration: `%COPILOT_HOME%\mcp-config.json` if `COPILOT_HOME` is set,
+otherwise `%USERPROFILE%\.copilot\mcp-config.json`.
 
 ```json
 {
   "mcpServers": {
-    "atlassian-delivery-mcp": {
+    "private-atlassian-mcp": {
       "type": "http",
-      "url": "http://127.0.0.1:18765/mcp",
+      "url": "http://127.0.0.1:3000/mcp",
       "headers": {
-        "Authorization": "Bearer ${JIRA_ZEPHYR_MCP_TOKEN}"
+        "Authorization": "Bearer REPLACE_WITH_HTTP_TOKEN"
       }
     }
   }
 }
 ```
 
-Set `JIRA_ZEPHYR_MCP_TOKEN` on the remote harness host to the same token configured as `MCP_HTTP_TOKEN` in the Windows `.env`. Keep the tunnel bound to loopback; do not expose the HTTP listener to the public network. The remote SSH server must allow remote TCP forwarding.
+Replace `REPLACE_WITH_HTTP_TOKEN` locally with the exact value of
+`MCP_HTTP_TOKEN` in the Windows server's `.env`, keeping `Bearer ` before it.
+This writes the token in plaintext: restrict access to the file, do not commit,
+share, or sync it, and prefer an environment-variable reference such as
+`Bearer ${MCP_HTTP_TOKEN}` if the local Copilot process can inherit that variable.
+The server's `.env` is not automatically loaded by the Copilot client. HTTP
+entries use `headers`, not `env.MCP_ENV_FILE`.
 
-For the complete Windows UI extension, SSH tunnel, remote Copilot configuration, token setup, and troubleshooting procedure, see [Remote-SSH deployment guide](./REMOTE-SSH-SETUP.md).
+If you also use Copilot over SSH, keep this local entry and follow the
+[remote deployment steps](./REMOTE-SSH-SETUP.md#2-configure-the-ssh-reverse-tunnel).
 
-### GitHub Copilot in VS Code
+### Local stdio configuration
 
-Add the server to your workspace's `.copilot/mcp-config.json` (create the file if needed):
+For the alternative stdio setup, add the server to the local Copilot user's
+`%COPILOT_HOME%\mcp-config.json`, or `%USERPROFILE%\.copilot\mcp-config.json`
+if `COPILOT_HOME` is unset. This starts a separate MCP process; it is not needed
+when local Copilot uses the shared HTTP server:
 
 ```json
 {
   "mcpServers": {
-    "atlassian-delivery-mcp": {
+    "private-atlassian-mcp": {
       "type": "stdio",
       "command": "npx",
       "args": [
         "--yes",
-        "https://github.com/wwilson414/atlassian-delivery-mcp/releases/download/v0.2.2/atlassian-delivery-mcp-0.2.2.tgz"
+        "<release-tarball-url>"
       ],
       "env": {
         "MCP_ENV_FILE": "C:\\path\\to\\mcp-home\\.env"
@@ -205,9 +230,10 @@ Add the server to your workspace's `.copilot/mcp-config.json` (create the file i
 ```
 
 Replace `MCP_ENV_FILE` with your local `.env` path, not the credentials themselves.
-To upgrade, replace the tarball URL with the one from the new release. For a fixed
-install, use `"command": "node"` and set `args` to the installed script path,
-for example `["C:\\path\\to\\mcp-home\\node_modules\\@wwilson414\\atlassian-delivery-mcp\\atlassian-delivery-mcp.js"]`.
+Replace `<release-tarball-url>` with the `.tgz` URL from your chosen GitHub Release.
+For a fixed install, use `"command": "node"` and set `args` to the installed
+script path, for example
+`["C:\\path\\to\\mcp-home\\node_modules\\@wwilson414\\private-atlassian-mcp\\private-atlassian-mcp.js"]`.
 After saving, start the server from the MCP servers view or reload the VS Code window.
 
 ## Available tools
@@ -235,6 +261,7 @@ After saving, start the server from the MCP servers view or reload the VS Code w
 | `update_zephyr_test_step` | Replace an existing Zephyr step's action, data, and expected result. | `issueKey`, `stepId`, `step`, `data`, `expectedResult` |
 | `delete_zephyr_test_step` | Delete a Zephyr step from a Jira Test. | `issueKey`, `stepId` |
 | `create_zephyr_cycle_with_story_tests` | Create a cycle in a version and add all Story-linked tests as unexecuted executions. | `projectKey`, `versionId`, `cycleName`, `storyKey` |
+| `create_zephyr_cycle_folder_with_tests` | Create a folder in an existing cycle and optionally add Jira Test issues as unexecuted executions. | `projectKey`, `versionId`, `cycleName`, `folderName`; optional `issueKeys`, `description` |
 | `update_jira_test_status` | Transition Jira `Test` issues to a status available in their workflow. | `issueKeys`, `targetStatus` |
 | `update_jira_labels` | Add or remove labels on any Jira issue, or replace its complete label list. `set` with an empty list clears all labels. | `issueKey`, `operation` (`add`, `remove`, or `set`), `labels` |
 | `query_zephyr_executions` | List test execution statuses in a cycle. `versionId` can be supplied to narrow the lookup. | `projectKey`, `cycleName` |
@@ -242,6 +269,8 @@ After saving, start the server from the MCP servers view or reload the VS Code w
 | `update_zephyr_executions` | Update executions in a cycle. | `projectKey`, `cycleName`, `issueKeys`, `status` |
 
 Zephyr execution status values are `pass`, `fail`, `wip`, `blocked`, and `unexecuted`.
+
+Use `create_zephyr_cycle_folder_with_tests` with the cycle's version ID (use `-1` for Unscheduled). Omit `issueKeys` or pass an empty array to create an empty folder. To add tests, supply Jira `Test` issue keys from the same project. The tool rejects an existing folder with the same name in the cycle. If Zephyr acknowledges creation without an ID, the tool checks the cycle's folder list before adding any tests. If adding tests fails, the error includes the created folder ID so you can inspect it before retrying.
 
 To link a Bug, first use `query_zephyr_executions` to find the execution ID for the desired Test and cycle, then call `link_zephyr_execution_bug`. This links at execution level, not step level, and does not change the execution status. Existing execution defects are read and retained; avoid concurrent edits to the same execution because Zephyr updates the complete defect list.
 
@@ -456,7 +485,7 @@ To delete a step, call `delete_zephyr_test_step` with the Jira Test issue key an
 ## API behavior
 
 - Jira issue search uses Jira REST API v3 and cursor pagination.
-- Zephyr Squad requests use JWT/QSH authentication.
+- Zephyr Squad requests use JWT/QSH authentication via `@atlassian/atlassian-jwt`.
 - HTTP requests use the `/connect/public/rest/api/1.0` base path; QSH canonicalization removes the gateway's `/connect` prefix.
 - Cycle lookup uses the project and `versionId`; execution search pages at 50 records per request.
 - Zephyr API errors are returned explicitly by MCP tools.
@@ -466,5 +495,5 @@ To delete a step, call `delete_zephyr_test_step` with the Jira Test issue key an
 Check JavaScript syntax with:
 
 ```powershell
-node --check atlassian-delivery-mcp.js
+node --check private-atlassian-mcp.js
 ```

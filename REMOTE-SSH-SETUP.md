@@ -1,73 +1,34 @@
 # Remote-SSH Deployment and Configuration
 
-This guide explains how to keep Atlassian Delivery MCP running on Windows and let a Copilot Agent in a VS Code Remote-SSH session access it through an SSH reverse tunnel.
+Use this guide when Copilot runs on a VS Code Remote-SSH host. The Windows
+extension starts one HTTP server. Remote Copilot reaches it through an SSH
+reverse tunnel; Windows Copilot can optionally connect directly to the same server.
 
 ## Architecture
 
 ```text
-Remote Copilot Agent
-  -> remote 127.0.0.1:18765
-  -> SSH RemoteForward tunnel
-  -> Windows 127.0.0.1:3000/mcp
-  -> Jira Cloud / Zephyr Squad Cloud
+Remote Copilot -> SSH host 127.0.0.1:18765/mcp -> SSH reverse tunnel -+
+                                                                     +-> Windows 127.0.0.1:3000/mcp
+Local Copilot -------------------------------------------------------+
 ```
 
-- The MCP HTTP service and Jira/Zephyr API credentials stay on Windows.
-- The local VS Code UI extension starts and monitors the MCP HTTP service.
-- Each remote host needs one SSH tunnel. Multiple windows and Copilot sessions on that host can use the same tunnel without sharing conversation context.
-- The remote Copilot user configuration contains the MCP URL; the remote harness supplies a separate MCP bearer token.
-- The HTTP service listens only on Windows `127.0.0.1`; do not bind it to a public address.
+Jira and Zephyr credentials stay on Windows. The Copilot clients authenticate
+with the MCP bearer token, not with Atlassian credentials. Keep both listeners
+bound to loopback. If you change ports, update the extension setting, SSH forward,
+and affected client URLs together.
 
 ## 1. Prepare the Windows host
 
-For this Remote-SSH setup, install the `.tgz` into a **fixed Windows directory**.
-Do not use the `npx` command for this setup: `npx` uses its own cache and the VS
-Code extension does not search that cache. The `.tgz` is the package to install;
-`--prefix` is the destination directory:
-
-```powershell
-$packageUrl = 'https://github.com/wwilson414/atlassian-delivery-mcp/releases/download/v0.2.2/atlassian-delivery-mcp-0.2.2.tgz'
-$mcpHome = Join-Path $HOME '.copilot\mcp\atlassian-delivery-mcp'
-$packageName = ([uri]$packageUrl).Segments[-1]
-$package = Join-Path $HOME "Downloads\$packageName"
-
-New-Item -ItemType Directory -Force -Path $mcpHome | Out-Null
-Invoke-WebRequest $packageUrl -OutFile $package
-npm install --prefix $mcpHome $package
-```
-
-Replace `$packageUrl` with the `.tgz` download URL from the chosen
-[GitHub Release](https://github.com/wwilson414/atlassian-delivery-mcp/releases).
-New releases use `atlassian-delivery-mcp-<version>.tgz`; older releases have different filenames.
-The MCP script is installed at
-`$mcpHome\node_modules\@wwilson414\atlassian-delivery-mcp\atlassian-delivery-mcp.js`.
-Create `.env` directly inside `$mcpHome` (alongside `node_modules`), not in the
-download folder or inside `node_modules`. If migrating from a ZIP or source
-checkout, copy your existing `.env` to `$mcpHome`.
-
-The `.env` file needs Jira and Zephyr credentials, plus the HTTP configuration:
-
-```dotenv
-JIRA_EMAIL=...
-JIRA_API_TOKEN=...
-USER_ACCOUNT_ID=...
-ZEPHYR_ACCESS_KEY=...
-ZEPHYR_SECRET_KEY=...
-MCP_HTTP_TOKEN=<random-secret-at-least-32-bytes>
-MCP_HTTP_PORT=3000
-```
-
-Generate a random token:
-
-```powershell
-node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
-```
+Follow the [fixed-directory install](./README.md#install-to-a-fixed-directory-for-the-vs-code-extension)
+on Windows. Create [`.env`](./README.md#configuration) in `$mcpHome` and set
+`MCP_HTTP_TOKEN` using the [HTTP setup](./README.md#http-mode-for-local-and-remote-ssh-copilot).
 
 Do not put the token in a repository, synchronized settings, or chat. If it has been exposed, generate a new token and update both sides.
 
-Install the **Atlassian Delivery MCP HTTP Server** VSIX from the same release in
+Install the **private-atlassian-mcp-httpserver** VSIX from the same release in
 **local Windows VS Code**. This extension starts the HTTP server from the
 installed `.tgz`; it does not contain the MCP server itself.
+If upgrading, follow the [extension migration steps](./vscode-extension/README.md#migrate-from-a-previous-extension).
 Confirm that it appears under **Local - Installed**, not only under the SSH host.
 In local Windows User Settings JSON, set `serverDirectory` to the same `$mcpHome`
 used in the install command. This is the parent folder containing `.env` and
@@ -76,7 +37,7 @@ used in the install command. This is the parent folder containing `.env` and
 
 ```json
 {
-  "atlassian-delivery-mcp.serverDirectory": "C:\\Users\\<WindowsUser>\\.copilot\\mcp\\atlassian-delivery-mcp"
+  "private-atlassian-mcp-httpserver.serverDirectory": "C:\\Users\\<WindowsUser>\\.copilot\\mcp\\private-atlassian-mcp"
 }
 ```
 
@@ -85,13 +46,17 @@ other settings. After local Windows VS Code starts, the extension finds the npm
 package under `$mcpHome\node_modules`, sets `MCP_ENV_FILE` to `$mcpHome\.env`,
 starts the HTTP MCP, and monitors its health. When the VS Code extension host
 exits, it stops the MCP process it started. View logs in the Output panel under
-**Atlassian Delivery MCP**.
+**private-atlassian-mcp-httpserver**.
 
 Check local health:
 
 ```powershell
 Invoke-RestMethod http://127.0.0.1:3000/health
 ```
+
+For remote-only use, no Windows Copilot MCP entry is needed. To use the same
+server from Windows Copilot as well, add the [local HTTP entry](./README.md#local-http-configuration).
+Do not start a second MCP process with `npx`.
 
 ## 2. Configure the SSH reverse tunnel
 
@@ -100,23 +65,23 @@ Prefer a dedicated tunnel when multiple VS Code windows connect to the same host
 ### One Windows scheduled task for multiple hosts
 
 1. In `%USERPROFILE%\.ssh\config`, keep the normal SSH host aliases and key settings, but remove the MCP `RemoteForward` from the entries the task will manage. Existing SSH connections retain their listeners until they disconnect. Stop any previous per-host tunnel tasks before starting the consolidated task.
-2. Verify each alias can connect with public-key authentication without prompts and that its host key is already trusted. Create `%USERPROFILE%\.ssh\atlassian-delivery-mcp-hosts.txt` with one SSH alias or IPv4 address per remote host. Blank lines and lines beginning with `#` are ignored. Do not include passwords or tokens.
+2. Verify each alias can connect with public-key authentication without prompts and that its host key is already trusted. Create `%USERPROFILE%\.ssh\private-atlassian-mcp-hosts.txt` with one SSH alias or IPv4 address per remote host. Blank lines and lines beginning with `#` are ignored. Do not include passwords or tokens.
 3. Create one Windows scheduled task running as the same Windows user, triggered at logon. Set the program to `C:\Windows\System32\wscript.exe` and the arguments to the absolute paths below, substituting your actual install prefix (`C:\path\to\mcp-home`), Node.js, user, and SSH executable paths:
 
    ```text
-   "C:\path\to\mcp-home\node_modules\@wwilson414\atlassian-delivery-mcp\start-ssh-tunnels-hidden.vbs" "C:\Program Files\nodejs\node.exe" "C:\path\to\mcp-home\node_modules\@wwilson414\atlassian-delivery-mcp\start-ssh-tunnels.js" "C:\Users\<WindowsUser>\.ssh\atlassian-delivery-mcp-hosts.txt" "C:\Windows\System32\OpenSSH\ssh.exe"
+   "C:\path\to\mcp-home\node_modules\@wwilson414\private-atlassian-mcp\start-ssh-tunnels-hidden.vbs" "C:\Program Files\nodejs\node.exe" "C:\path\to\mcp-home\node_modules\@wwilson414\private-atlassian-mcp\start-ssh-tunnels.js" "C:\Users\<WindowsUser>\.ssh\private-atlassian-mcp-hosts.txt" "C:\Windows\System32\OpenSSH\ssh.exe"
    ```
 
    The wrapper keeps the Node.js console hidden and waits for it to exit, so Task Scheduler tracks and can restart the supervisor. Set the task to run only when the user is logged on, remove the execution time limit, and select **Do not start a new instance**. Start the task once to use it immediately. Check Task Scheduler's last run result if the wrapper cannot launch Node.js.
 
-To add or remove a host later, edit only the host list. The task reapplies it within 30 seconds and retries each disconnected tunnel independently. A missing or malformed list does not tear down the last successfully loaded tunnels. Check the adjacent `atlassian-delivery-mcp-hosts.txt.status.json` for configuration errors and the last SSH exit per host. A process ID alone does not prove that the tunnel is connected; verify with `/health` below.
+To add or remove a host later, edit only the host list. The task reapplies it within 30 seconds and retries each disconnected tunnel independently. A missing or malformed list does not tear down the last successfully loaded tunnels. Check the adjacent `private-atlassian-mcp-hosts.txt.status.json` for configuration errors and the last SSH exit per host. A process ID alone does not prove that the tunnel is connected; verify with `/health` below.
 
 ### Alternative: tunnel owned by one VS Code connection
 
 If only one connection will own the tunnel per host, add the reverse forward and keepalive settings to its `Host` block:
 
 ```sshconfig
-Host delivery-remote
+Host private-atlassian-mcp-remote
   HostName remote.example.com
   User ssh-user
   RemoteForward 127.0.0.1:18765 127.0.0.1:3000
@@ -146,7 +111,7 @@ If the Remote-SSH Copilot harness runs as `root`, the default path is `/root/.co
 ```json
 {
   "mcpServers": {
-    "atlassian-delivery-mcp": {
+    "private-atlassian-mcp": {
       "type": "http",
       "url": "http://127.0.0.1:18765/mcp",
       "headers": {
@@ -174,7 +139,7 @@ On a remote Linux host using Bash, one option is to store the token in a file re
 ```bash
 mkdir -p ~/.config
 chmod 700 ~/.config
-nano ~/.config/atlassian-delivery-mcp.env
+nano ~/.config/private-atlassian-mcp.env
 ```
 
 File contents:
@@ -186,14 +151,14 @@ export ATLASSIAN_MCP_HTTP_TOKEN='<same-random-token-as-Windows>'
 Set its permissions:
 
 ```bash
-chmod 600 ~/.config/atlassian-delivery-mcp.env
+chmod 600 ~/.config/private-atlassian-mcp.env
 ```
 
 Add this to `~/.bashrc`:
 
 ```bash
-if [ -r "$HOME/.config/atlassian-delivery-mcp.env" ]; then
-  . "$HOME/.config/atlassian-delivery-mcp.env"
+if [ -r "$HOME/.config/private-atlassian-mcp.env" ]; then
+  . "$HOME/.config/private-atlassian-mcp.env"
 fi
 ```
 
@@ -207,7 +172,8 @@ Verify in this order:
 
 1. Windows: `http://127.0.0.1:3000/health` returns `ok`.
 2. Remote terminal: `http://127.0.0.1:18765/health` returns `ok`.
-3. Remote Copilot Agent: successfully lists and calls an Atlassian Delivery MCP tool; prefer a read-only tool for the initial test.
+3. Remote Copilot Agent: successfully lists and calls a `private-atlassian-mcp` tool; prefer a read-only tool for the initial test.
+4. If you configured local HTTP, verify a read-only tool call from Windows Copilot too.
 
 Common causes:
 

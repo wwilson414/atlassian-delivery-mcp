@@ -1,7 +1,7 @@
 {
-  "name": "atlassian-delivery-mcp",
-  "displayName": "Atlassian Delivery MCP HTTP Server",
-  "description": "Starts and monitors the local Atlassian Delivery MCP HTTP server from Windows VS Code.",
+  "name": "private-atlassian-mcp-httpserver",
+  "displayName": "private-atlassian-mcp-httpserver",
+  "description": "Starts and monitors the local private-atlassian-mcp HTTP server from Windows VS Code.",
   "version": "1.0.0",
   "publisher": "local",
   "engines": {
@@ -20,30 +20,34 @@
   "contributes": {
     "commands": [
       {
-        "command": "atlassian-delivery-mcp.start",
-        "title": "Atlassian Delivery MCP: Start Local HTTP Server"
+        "command": "private-atlassian-mcp-httpserver.start",
+        "title": "private-atlassian-mcp-httpserver: Start Local HTTP Server"
       },
       {
-        "command": "atlassian-delivery-mcp.stop",
-        "title": "Atlassian Delivery MCP: Stop Local HTTP Server"
+        "command": "private-atlassian-mcp-httpserver.stop",
+        "title": "private-atlassian-mcp-httpserver: Stop Local HTTP Server"
+      },
+      {
+        "command": "private-atlassian-mcp-httpserver.restart",
+        "title": "private-atlassian-mcp-httpserver: Restart Local HTTP Server"
       }
     ],
     "configuration": {
-      "title": "Atlassian Delivery MCP HTTP Server",
+      "title": "private-atlassian-mcp-httpserver",
       "properties": {
-        "atlassian-delivery-mcp.serverDirectory": {
+        "private-atlassian-mcp-httpserver.serverDirectory": {
           "type": "string",
           "default": "",
           "scope": "machine",
-          "description": "Absolute Windows npm install prefix (where .env is stored), or a source directory containing atlassian-delivery-mcp.js."
+          "description": "Absolute Windows npm install prefix (where .env is stored), or a source directory containing private-atlassian-mcp.js."
         },
-        "atlassian-delivery-mcp.nodePath": {
+        "private-atlassian-mcp-httpserver.nodePath": {
           "type": "string",
           "default": "node",
           "scope": "machine",
           "description": "Node.js executable path, or 'node' when available on PATH."
         },
-        "atlassian-delivery-mcp.port": {
+        "private-atlassian-mcp-httpserver.port": {
           "type": "integer",
           "default": 3000,
           "minimum": 1,
@@ -51,7 +55,7 @@
           "scope": "machine",
           "description": "Local HTTP MCP port to monitor and start."
         },
-        "atlassian-delivery-mcp.healthCheckIntervalMs": {
+        "private-atlassian-mcp-httpserver.healthCheckIntervalMs": {
           "type": "integer",
           "default": 10000,
           "minimum": 2000,
