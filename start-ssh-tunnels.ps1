@@ -12,9 +12,11 @@ $scriptPath = Join-Path $PSScriptRoot 'start-ssh-tunnels.js'
 $mutex = $null
 $locked = $false
 
-function Get-ArgumentPattern([string]$value) {
-  $escaped = [regex]::Escape($value)
-  return "(?:`"$escaped`"|$escaped)"
+function Get-ComparablePath([string]$value) {
+  if ($value -notmatch '^[A-Za-z]:[\\/]' -or
+      $value.IndexOfAny([IO.Path]::GetInvalidPathChars()) -ge 0) { return $null }
+  $fullPath = [IO.Path]::GetFullPath($value)
+  return [McpTunnelJob]::ExpandLongPath($fullPath)
 }
 
 function Stop-VerifiedProcess($record) {
@@ -117,6 +119,14 @@ public static class McpTunnelJob {
     static extern bool TerminateProcess(IntPtr process, uint exitCode);
     [DllImport("kernel32.dll")]
     static extern bool CloseHandle(IntPtr handle);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+    static extern uint GetLongPathName(string shortPath, StringBuilder longPath, uint capacity);
+
+    public static string ExpandLongPath(string path) {
+        var buffer = new StringBuilder(32768);
+        uint length = GetLongPathName(path, buffer, (uint)buffer.Capacity);
+        return length > 0 && length < buffer.Capacity ? buffer.ToString() : path;
+    }
 
     static void Check(bool success, string operation) {
         if (!success) throw new Win32Exception(Marshal.GetLastWin32Error(), operation + " failed");
@@ -154,19 +164,27 @@ public static class McpTunnelJob {
 }
 '@
 
-  $nodePattern = Get-ArgumentPattern $NodePath
-  $scriptPattern = Get-ArgumentPattern $scriptPath
-  $hostsPattern = Get-ArgumentPattern $HostsFile
-  $sshPattern = Get-ArgumentPattern $SshPath
+  $paths = @($NodePath, $scriptPath, $HostsFile, $SshPath) | ForEach-Object { Get-ComparablePath $_ }
+  if ($paths.Count -ne 4 -or $paths -contains $null) { throw 'Tunnel file paths must be absolute local Windows paths.' }
+  $argument = '(?:"(?<path>[^"]+)"|(?<path>[^\s"]+))'
+  $commandPattern = '^' + ((@($argument) * $paths.Count) -join '\s+') + '\s*$'
+  $sshPattern = "^$argument\s+-NT\s+.*\s-R\s+127\.0\.0\.1:18765:127\.0\.0\.1:3000\s+"
   $supervisors = @(Get-CimInstance Win32_Process -Filter "Name = 'node.exe'" | Where-Object {
-    $_.CommandLine -match "^$nodePattern\s+$scriptPattern\s+$hostsPattern\s+$sshPattern\s*$"
+    $match = [regex]::Match([string]$_.CommandLine, $commandPattern)
+    if (-not $match.Success) { return $false }
+    $arguments = $match.Groups['path'].Captures
+    for ($i = 0; $i -lt $paths.Count; $i++) {
+      if ((Get-ComparablePath $arguments[$i].Value) -ne $paths[$i]) { return $false }
+    }
+    return $true
   })
   foreach ($supervisor in $supervisors) {
     Stop-VerifiedProcess $supervisor
     Get-CimInstance Win32_Process -Filter "Name = 'ssh.exe' AND ParentProcessId = $($supervisor.ProcessId)" |
       Where-Object {
-        $_.CreationDate -ge $supervisor.CreationDate -and
-        $_.CommandLine -match "^$sshPattern\s+-NT\s+.*\s-R\s+127\.0\.0\.1:18765:127\.0\.0\.1:3000\s+"
+        $match = [regex]::Match([string]$_.CommandLine, $sshPattern, 'IgnoreCase')
+        $_.CreationDate -ge $supervisor.CreationDate -and $match.Success -and
+          (Get-ComparablePath $match.Groups['path'].Value) -eq $paths[3]
       } | ForEach-Object { Stop-VerifiedProcess $_ }
   }
 

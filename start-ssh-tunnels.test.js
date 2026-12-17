@@ -69,7 +69,8 @@ test('Windows tunnel launcher replaces a legacy supervisor, rejects duplicates, 
     `);
     await fs.writeFile(hosts, '');
     await fs.writeFile(markers, '');
-    const legacy = start(process.execPath, [supervisor, hosts, ssh]);
+    const legacyPaths = [supervisor, hosts, ssh].map((file) => file.replaceAll(path.sep, '/'));
+    const legacy = start(process.execPath, legacyPaths);
     const unrelated = start(process.execPath, [supervisor, path.join(dir, 'other hosts.txt'), ssh]);
     await until(async () => (await readMarkers()).length === 1, 'Legacy supervisor did not start');
 
@@ -78,7 +79,10 @@ test('Windows tunnel launcher replaces a legacy supervisor, rejects duplicates, 
       const entries = await readMarkers();
       return entries.length === 2 ? entries : null;
     }, 'Locked supervisor did not start');
-    assert.equal(isRunning(legacy.child.pid), false);
+    await until(
+      () => legacy.child.exitCode !== null || legacy.child.signalCode !== null,
+      'Legacy supervisor did not exit',
+    );
     assert.ok(isRunning(unrelated.child.pid));
     assert.ok(isRunning(childPid));
 
