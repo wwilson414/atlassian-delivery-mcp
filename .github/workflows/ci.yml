@@ -28,11 +28,14 @@ jobs:
         run: |
           node --check private-atlassian-mcp.js
           node --check vscode-extension/extension.js
+          node --check vscode-extension/package-vsix.js
       - name: Run tests
         run: npm test
+      - name: Verify standalone VSIX packaging
+        run: npm run package:vsix
 
   release:
-    name: Publish npm tarball and VSIX to GitHub Releases
+    name: Publish standalone VSIX to GitHub Releases
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     needs: test
     runs-on: ubuntu-latest
@@ -49,33 +52,13 @@ jobs:
         uses: actions/setup-node@v7
         with:
           node-version: 24
-      - name: Set npm package version from tag
-        run: |
-          if [[ ! "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
-            echo "::error::Release tag must use v<major>.<minor>.<patch>, e.g. v1.0.1."
-            exit 1
-          fi
-          npm version "${RELEASE_TAG#v}" --no-git-tag-version --allow-same-version
-      - name: Pack npm tarball
-        run: |
-          tarball=$(npm pack --pack-destination "$RUNNER_TEMP")
-          mv "$RUNNER_TEMP/$tarball" "$RUNNER_TEMP/private-atlassian-mcp-${RELEASE_TAG#v}.tgz"
-      - name: Stage companion extension
-        run: |
-          mkdir -p "$RUNNER_TEMP/release-extension"
-          cp vscode-extension/extension.js vscode-extension/package.json vscode-extension/README.md "$RUNNER_TEMP/release-extension/"
       - name: Package VS Code extension
-        working-directory: ${{ runner.temp }}/release-extension
         run: |
-          npm version "${RELEASE_TAG#v}" --no-git-tag-version --allow-same-version
-          npx --yes @vscode/vsce@3.7.1 package --no-dependencies --allow-missing-repository --skip-license \
-            --baseContentUrl "https://github.com/${GITHUB_REPOSITORY}/blob/${RELEASE_TAG}/vscode-extension/" \
-            --out "$RUNNER_TEMP/private-atlassian-mcp-httpserver-${RELEASE_TAG}.vsix"
+          npm run package:vsix -- "${RELEASE_TAG#v}" "$RUNNER_TEMP/private-atlassian-mcp-${RELEASE_TAG}.vsix"
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "$RELEASE_TAG" \
-            "$RUNNER_TEMP/private-atlassian-mcp-${RELEASE_TAG#v}.tgz" \
-            "$RUNNER_TEMP/private-atlassian-mcp-httpserver-${RELEASE_TAG}.vsix" \
+            "$RUNNER_TEMP/private-atlassian-mcp-${RELEASE_TAG}.vsix" \
             --verify-tag --title "$RELEASE_TAG" --generate-notes

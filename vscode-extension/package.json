@@ -1,7 +1,7 @@
 {
-  "name": "private-atlassian-mcp-httpserver",
-  "displayName": "private-atlassian-mcp-httpserver",
-  "description": "Starts and monitors the local private-atlassian-mcp HTTP server from Windows VS Code.",
+  "name": "private-atlassian-mcp",
+  "displayName": "private-atlassian-mcp",
+  "description": "Includes, starts, and monitors the private-atlassian-mcp HTTP server on Windows.",
   "version": "1.0.0",
   "publisher": "local",
   "engines": {
@@ -17,37 +17,43 @@
     "onStartupFinished"
   ],
   "main": "./extension.js",
+  "files": [
+    "extension.js",
+    "server"
+  ],
   "contributes": {
     "commands": [
       {
-        "command": "private-atlassian-mcp-httpserver.start",
-        "title": "private-atlassian-mcp-httpserver: Start Local HTTP Server"
+        "command": "private-atlassian-mcp.configure",
+        "title": "private-atlassian-mcp: Configure MCP"
       },
       {
-        "command": "private-atlassian-mcp-httpserver.stop",
-        "title": "private-atlassian-mcp-httpserver: Stop Local HTTP Server"
+        "command": "private-atlassian-mcp.status",
+        "title": "private-atlassian-mcp: Show Local HTTP Server Status"
       },
       {
-        "command": "private-atlassian-mcp-httpserver.restart",
-        "title": "private-atlassian-mcp-httpserver: Restart Local HTTP Server"
+        "command": "private-atlassian-mcp.start",
+        "title": "private-atlassian-mcp: Start Local HTTP Server"
+      },
+      {
+        "command": "private-atlassian-mcp.stop",
+        "title": "private-atlassian-mcp: Stop Local HTTP Server"
+      },
+      {
+        "command": "private-atlassian-mcp.restart",
+        "title": "private-atlassian-mcp: Restart Local HTTP Server"
       }
     ],
     "configuration": {
-      "title": "private-atlassian-mcp-httpserver",
+      "title": "private-atlassian-mcp",
       "properties": {
-        "private-atlassian-mcp-httpserver.serverDirectory": {
-          "type": "string",
-          "default": "",
-          "scope": "machine",
-          "description": "Absolute Windows npm install prefix (where .env is stored), or a source directory containing private-atlassian-mcp.js."
-        },
-        "private-atlassian-mcp-httpserver.nodePath": {
+        "private-atlassian-mcp.nodePath": {
           "type": "string",
           "default": "node",
           "scope": "machine",
           "description": "Node.js executable path, or 'node' when available on PATH."
         },
-        "private-atlassian-mcp-httpserver.port": {
+        "private-atlassian-mcp.port": {
           "type": "integer",
           "default": 3000,
           "minimum": 1,
@@ -55,7 +61,7 @@
           "scope": "machine",
           "description": "Local HTTP MCP port to monitor and start."
         },
-        "private-atlassian-mcp-httpserver.healthCheckIntervalMs": {
+        "private-atlassian-mcp.healthCheckIntervalMs": {
           "type": "integer",
           "default": 10000,
           "minimum": 2000,

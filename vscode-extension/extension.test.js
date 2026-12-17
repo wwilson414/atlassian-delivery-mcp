@@ -6,24 +6,48 @@ const { test } = require('node:test');
 const vm = require('node:vm');
 const manifest = require('./package.json');
 
-const restartCommand = 'private-atlassian-mcp-httpserver.restart';
-const installedScript = 'C:\\mcp\\node_modules\\@wwilson414\\private-atlassian-mcp\\private-atlassian-mcp.js';
+const restartCommand = 'private-atlassian-mcp.restart';
+const configureCommand = 'private-atlassian-mcp.configure';
+const statusCommand = 'private-atlassian-mcp.status';
+const extensionFolder = 'C:\\mcp\\vscode-extension';
+const bundledScript = `${extensionFolder}\\server\\private-atlassian-mcp.js`;
+const initialCredentials = {
+  JIRA_EMAIL: 'test@example.invalid',
+  JIRA_API_TOKEN: 'test-jira-token',
+  USER_ACCOUNT_ID: 'test-account',
+  ZEPHYR_ACCESS_KEY: 'test-access-key',
+  ZEPHYR_SECRET_KEY: 'test-secret-key',
+  MCP_HTTP_TOKEN: 'a'.repeat(32),
+};
 
 function createHarness({
-  existingServer = false, killSucceeds = true, exitOnRestart = false, serverFile = installedScript,
+  existingServer = false, killSucceeds = true, exitOnRestart = false,
+  files = [bundledScript], development = false, configured = true, inputs = [],
 } = {}) {
   const commands = new Map();
   const processes = [];
   const errors = [];
   const messages = [];
+  const warnings = [];
+  const saved = [];
+  const prompts = [];
+  let stored = configured ? JSON.stringify(initialCredentials) : undefined;
   let healthy = existingServer;
   const vscode = {
-    workspace: { getConfiguration: (section) => ({ get: (name, fallback) =>
-      section === 'private-atlassian-mcp-httpserver' && name === 'serverDirectory' ? 'C:\\mcp' : fallback }) },
+    ExtensionMode: { Production: 1, Development: 2 },
+    workspace: { getConfiguration: () => ({ get: (_name, fallback) => fallback }) },
     window: {
       createOutputChannel: () => ({ appendLine() {}, append() {}, dispose() {} }),
       showErrorMessage: (message) => errors.push(message),
       showInformationMessage: (message) => messages.push(message),
+      showWarningMessage: (message) => warnings.push(message),
+      showInputBox: async (options) => {
+        prompts.push(options);
+        const input = inputs.shift();
+        if (input !== undefined) assert.equal(options.validateInput(input), undefined);
+        return input;
+      },
+      showQuickPick: async () => 'Disable Zephyr',
     },
     commands: { registerCommand: (name, handler) => {
       commands.set(name, handler);
@@ -39,9 +63,10 @@ function createHarness({
     });
     return request;
   } };
-  const spawn = (_command, [script]) => {
+  const spawn = (_command, [script], options) => {
     const proc = new EventEmitter();
     proc.script = script;
+    proc.options = options;
     proc.exitCode = null;
     proc.signalCode = null;
     proc.stderr = new EventEmitter();
@@ -63,7 +88,7 @@ function createHarness({
   const extensionPath = path.join(__dirname, 'extension.js');
   const module = { exports: {} };
   const dependencies = {
-    fs: { existsSync: (file) => file === serverFile },
+    fs: { existsSync: (file) => files.includes(file) },
     http,
     path: path.win32,
     child_process: { spawn },
@@ -72,19 +97,55 @@ function createHarness({
   vm.runInNewContext(fs.readFileSync(extensionPath, 'utf8'), {
     require: (name) => dependencies[name],
     module,
-    process: { platform: 'win32', env: {} },
+    process: {
+      platform: 'win32',
+      env: { MCP_ENV_FILE: 'C:\\ignored.env', ZEPHYR_SECRET_KEY: 'inherited-key' },
+    },
     setTimeout,
     clearTimeout,
     setInterval,
     clearInterval,
     Date,
   }, { filename: extensionPath });
-  module.exports.activate({ subscriptions: [] });
-  return { ...module.exports, commands, processes, errors, messages };
+  module.exports.activate({
+    subscriptions: [],
+    asAbsolutePath: (file) => path.win32.join(extensionFolder, file),
+    extensionMode: development ? vscode.ExtensionMode.Development : vscode.ExtensionMode.Production,
+    secrets: {
+      get: async () => stored,
+      store: async (_key, value) => {
+        stored = value;
+        saved.push(JSON.parse(value));
+      },
+    },
+  });
+  return { ...module.exports, commands, processes, errors, messages, warnings, saved, prompts };
 }
 
 async function settle() {
   await new Promise((resolve) => setImmediate(resolve));
+}
+
+for (const [label, options, owned, healthy] of [
+  ['healthy server owned by this window', {}, true, true],
+  ['healthy server not owned by this window', { existingServer: true }, false, true],
+  ['unreachable server before configuration', { configured: false }, false, false],
+]) {
+  test(`status reports ${label} without starting a process`, async () => {
+    const harness = createHarness(options);
+    try {
+      await settle();
+      const count = harness.processes.length;
+      await harness.commands.get(statusCommand)();
+      const feedback = healthy ? harness.messages : harness.warnings;
+      assert.match(feedback[0], healthy ? /: Healthy\./ : /: Not healthy\./);
+      assert.match(feedback[0], /127\.0\.0\.1:3000\/health/);
+      assert.match(feedback[0], owned ? /window owns a running server/ : /window does not own a running server/);
+      assert.equal(harness.processes.length, count);
+    } finally {
+      harness.deactivate();
+    }
+  });
 }
 
 test('restart waits for the owned server to exit and verifies the replacement', async () => {
@@ -92,7 +153,7 @@ test('restart waits for the owned server to exit and verifies the replacement', 
   try {
     await settle();
     assert.equal(harness.processes.length, 1);
-    assert.equal(harness.processes[0].script, installedScript);
+    assert.equal(harness.processes[0].script, bundledScript);
     assert.deepEqual([...harness.commands.keys()], manifest.contributes.commands.map(({ command }) => command));
     const restarting = harness.commands.get(restartCommand)();
     await settle();
@@ -111,10 +172,52 @@ test('restart waits for the owned server to exit and verifies the replacement', 
 
 test('starts the renamed server from a source checkout', async () => {
   const serverFile = 'C:\\mcp\\private-atlassian-mcp.js';
-  const harness = createHarness({ serverFile });
+  const harness = createHarness({ files: [serverFile], development: true });
   try {
     await settle();
     assert.equal(harness.processes[0]?.script, serverFile);
+  } finally {
+    harness.deactivate();
+  }
+});
+
+test('waits for configuration and starts the bundled server with saved secrets only', async () => {
+  const harness = createHarness({
+    configured: false,
+    inputs: ['new@example.invalid', 'new-test-jira-token', 'b'.repeat(32)],
+  });
+  try {
+    await settle();
+    assert.equal(harness.processes.length, 0);
+    await harness.commands.get(configureCommand)();
+    assert.equal(harness.errors.length, 0);
+    assert.equal(harness.saved.length, 1);
+    assert.equal(harness.prompts[1].password, true);
+    assert.equal(harness.prompts[2].password, true);
+    assert.ok(harness.prompts[2].validateInput('short'));
+    const [server] = harness.processes;
+    assert.equal(server.script, bundledScript);
+    assert.equal(server.options.cwd, `${extensionFolder}\\server`);
+    assert.equal(server.options.env.JIRA_EMAIL, 'new@example.invalid');
+    assert.equal(server.options.env.JIRA_API_TOKEN, harness.saved[0].JIRA_API_TOKEN);
+    assert.equal(server.options.env.MCP_HTTP_TOKEN, harness.saved[0].MCP_HTTP_TOKEN);
+    assert.equal(server.options.env.ZEPHYR_SECRET_KEY, '');
+    assert.equal(server.options.env.MCP_ENV_FILE, undefined);
+    assert.equal(server.options.env.MCP_DISABLE_ENV_FILE, '1');
+    assert.equal(server.options.env.MCP_TRANSPORT, 'http');
+  } finally {
+    harness.deactivate();
+  }
+});
+
+test('cancelling configuration does not store partial changes', async () => {
+  const harness = createHarness({ inputs: ['changed@example.invalid', undefined] });
+  try {
+    await settle();
+    await harness.commands.get(configureCommand)();
+    assert.equal(harness.saved.length, 0);
+    assert.equal(harness.processes.length, 1);
+    assert.equal(harness.processes[0].options.env.JIRA_EMAIL, initialCredentials.JIRA_EMAIL);
   } finally {
     harness.deactivate();
   }

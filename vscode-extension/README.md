@@ -1,50 +1,61 @@
-# private-atlassian-mcp-httpserver
+# private-atlassian-mcp
 
 This local VS Code UI extension starts and monitors `private-atlassian-mcp` in
 HTTP mode on Windows, including when the active workspace is connected through
-Remote-SSH. The MCP server itself is installed separately from the `.tgz`.
+Remote-SSH. The VSIX includes the server and its npm dependencies.
 
 ## Configure
 
-1. Follow [Install to a fixed directory](../README.md#install-to-a-fixed-directory-for-the-vs-code-extension) to download and install the `.tgz` on Windows. Do not use `npx` for extension-managed HTTP startup; the extension does not search the npx cache.
-2. Install `private-atlassian-mcp-httpserver-v<version>.vsix` from GitHub Releases with **Extensions: Install from VSIX...** in local Windows VS Code. If upgrading, follow the migration instructions below.
-3. Set `private-atlassian-mcp-httpserver.serverDirectory` in local Windows User Settings to the same npm install prefix used by `npm install --prefix`. This is the parent directory containing `.env` and `node_modules`, not the `.tgz` or a directory inside `node_modules`. For example:
+1. Install Node.js on Windows (Node.js 24 recommended). Put `node` on `PATH` or set `private-atlassian-mcp.nodePath` to its absolute path in local Windows User Settings.
+2. Install `private-atlassian-mcp-v<version>.vsix` from [GitHub Releases](https://github.com/wwilson414/private-atlassian-mcp/releases) with **Extensions: Install from VSIX...** in local Windows VS Code.
+3. Run **private-atlassian-mcp: Configure MCP** from the Command Palette. Enter your Jira email and API token, choose whether to configure Zephyr Squad, and enter a [random HTTP bearer token](../README.md#http-mode-for-local-and-remote-ssh-copilot). Use the same token when configuring Copilot.
+4. Configure Copilot to connect by [local HTTP](../README.md#local-http-configuration) or [Remote-SSH](../REMOTE-SSH-SETUP.md). The extension does not modify Copilot settings. Local use requires an entry in the Windows user's `mcp-config.json` with `http://127.0.0.1:3000/mcp` and the same bearer token.
 
-   ```json
-   "private-atlassian-mcp-httpserver.serverDirectory": "C:\\Users\\<WindowsUser>\\.copilot\\mcp\\private-atlassian-mcp"
-   ```
+To quickly open the local configuration, press **Ctrl+P** in local Windows
+VS Code and paste its absolute path. The default is
+`%USERPROFILE%\.copilot\mcp-config.json`; if `COPILOT_HOME` is set, use that
+directory instead. See the [local HTTP instructions](../README.md#local-http-configuration)
+for a PowerShell alternative and the JSON entry.
 
-4. Open VS Code. The extension starts the server after startup, monitors its health, and restarts it if it exits.
+Credentials are stored in VS Code SecretStorage, not in `.env` or `settings.json`.
+Run **Configure MCP** again to change them. Leave a field blank to keep its saved
+value; cancel to discard edits. If the server is already running, use **Restart
+Local HTTP Server** from the window that started it.
 
-Existing source or ZIP installations still work with `serverDirectory` set to the
-directory containing `private-atlassian-mcp.js` and `.env`.
+The extension checks for an existing healthy server before starting one. In the Command Palette, search for `private-atlassian-mcp` to find **Start Local HTTP Server**, **Stop Local HTTP Server**, or **Restart Local HTTP Server**. Restart waits for the process to exit and the new server to become healthy. It only restarts a process started by this VS Code window; if another window owns the server, run the command there instead. Output is available from **View: Toggle Output** > **private-atlassian-mcp**.
 
-The extension checks for an existing healthy server before starting one. In the Command Palette, search for `private-atlassian-mcp-httpserver` to find **Start Local HTTP Server**, **Stop Local HTTP Server**, or **Restart Local HTTP Server**. Restart waits for the process to exit and the new server to become healthy. It only restarts a process started by this VS Code window; if another window owns the server, run the command there instead. Output is available from **View: Toggle Output** > **private-atlassian-mcp-httpserver**.
+Run **private-atlassian-mcp: Show Local HTTP Server Status** to
+check the configured local port and see whether this VS Code window owns a
+running server process. This does not start or restart the server, and the
+health check does not verify Copilot or Atlassian authentication.
 
 If multiple VS Code windows are open, a window that did not start the process will detect and start the server if the owning window closes and its process stops.
 
 ## Build from source
 
-Open this directory as an extension project and press F5 to test in an Extension Development Host.
+To test an unpackaged extension in an Extension Development Host, install the
+server dependencies with `npm install` at the repository root. The development
+host uses the server in the source checkout.
 
 To build the VSIX from the repository root, run:
 
 ```powershell
-Push-Location .\vscode-extension
-$version = (Get-Content -Raw .\package.json | ConvertFrom-Json).version
-npx --yes @vscode/vsce package --out "private-atlassian-mcp-httpserver-v$version.vsix"
-Pop-Location
+npm run package:vsix
 ```
 
 The generated `.vsix` file is written to this directory and is ignored by Git. To install it into the local VS Code profile, run **Extensions: Install from VSIX...** in the local VS Code window and select the generated file. Do not install it only on the SSH remote.
 
-## Migrate from a previous extension
+CI builds the standalone VSIX on Windows and Ubuntu after running tests. Tagged
+releases publish one VSIX containing the server and production dependencies;
+credentials, Node.js, and the standalone source configuration template are not
+included.
 
-1. Disable or uninstall the previous extension so that only one extension manages the HTTP server. Previous IDs include `local.private-atlassian-mcp`, `local.atlassian-private-mcp`, `local.atlassian-delivery-mcp`, `local.atlassian-mcp-httpserver`, and `local.jira-zephyr-mcp-local-host`.
-2. Install the new `private-atlassian-mcp` server tarball at the [fixed install prefix](../README.md#install-to-a-fixed-directory-for-the-vs-code-extension). You can use your existing prefix and `.env`.
-3. Install `local.private-atlassian-mcp-httpserver`. Change the old settings prefix in local VS Code User Settings to `private-atlassian-mcp-httpserver.`, keeping the values. Update any custom shortcuts to use `private-atlassian-mcp-httpserver.start`, `private-atlassian-mcp-httpserver.stop`, or `private-atlassian-mcp-httpserver.restart`.
+## Install updates
 
-The Copilot MCP entry stays `private-atlassian-mcp`. HTTP endpoints, ports, and tokens are unchanged.
+Install a newer `private-atlassian-mcp-v<version>.vsix` with **Extensions:
+Install from VSIX...** in the same local Windows VS Code profile and reload the
+window. No uninstall is needed, and saved credentials are reused. Keep the same
+bearer token to leave the local and remote Copilot configurations unchanged.
 
 ## Remote-SSH MCP endpoint
 

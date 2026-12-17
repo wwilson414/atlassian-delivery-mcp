@@ -20,6 +20,7 @@
     "url": "https://github.com/wwilson414/private-atlassian-mcp.git"
   },
   "scripts": {
+    "package:vsix": "node vscode-extension/package-vsix.js",
     "test": "node --test"
   },
   "keywords": [],

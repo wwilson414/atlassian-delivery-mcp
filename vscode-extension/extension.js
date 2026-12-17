@@ -4,8 +4,22 @@ const path = require('path');
 const { spawn } = require('child_process');
 const vscode = require('vscode');
 
-const EXTENSION_NAME = 'private-atlassian-mcp-httpserver';
+const EXTENSION_NAME = 'private-atlassian-mcp';
+const SERVER_FILE = 'private-atlassian-mcp.js';
+const CREDENTIALS_KEY = 'mcp.credentials';
+const JIRA_FIELDS = [['JIRA_EMAIL', 'Jira email', false], ['JIRA_API_TOKEN', 'Jira API token', true]];
+const ZEPHYR_FIELDS = [
+  ['USER_ACCOUNT_ID', 'Atlassian account ID', false],
+  ['ZEPHYR_ACCESS_KEY', 'Zephyr access key', true],
+  ['ZEPHYR_SECRET_KEY', 'Zephyr secret key', true],
+];
+const HTTP_TOKEN = 'MCP_HTTP_TOKEN';
+const CREDENTIAL_KEYS = [...JIRA_FIELDS, ...ZEPHYR_FIELDS, [HTTP_TOKEN]].map(([key]) => key);
 
+let serverScript;
+let secrets;
+let configuring = false;
+let reportedConfiguration = false;
 let child;
 let monitor;
 let output;
@@ -17,11 +31,97 @@ let deactivated = false;
 function getSettings() {
   const config = vscode.workspace.getConfiguration(EXTENSION_NAME);
   return {
-    directory: config.get('serverDirectory', '').trim(),
     nodePath: config.get('nodePath', 'node').trim() || 'node',
     port: config.get('port', 3000),
     interval: config.get('healthCheckIntervalMs', 10000),
   };
+}
+
+function validHttpToken(value) {
+  return /^[\x21-\x7e]{32,}$/.test(value);
+}
+
+async function readCredentials() {
+  const json = await secrets.get(CREDENTIALS_KEY);
+  if (json === undefined) return;
+  let credentials;
+  try {
+    credentials = JSON.parse(json);
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+  }
+  if (!credentials || !CREDENTIAL_KEYS.every((key) => typeof credentials[key] === 'string') ||
+      !JIRA_FIELDS.every(([key]) => credentials[key].trim()) || !validHttpToken(credentials[HTTP_TOKEN])) {
+    if (!reportedConfiguration) {
+      output.appendLine('Stored MCP configuration is invalid. Run Configure MCP to replace it.');
+    }
+    return;
+  }
+  return Object.fromEntries(CREDENTIAL_KEYS.map((key) => [key, credentials[key]]));
+}
+
+async function promptCredential([key, label, password], previous, validate) {
+  const old = previous?.[key];
+  const value = await vscode.window.showInputBox({
+    title: `${EXTENSION_NAME}: Configure MCP`,
+    prompt: old ? `${label} (leave blank to keep the saved value)` : label,
+    password,
+    ignoreFocusOut: true,
+    validateInput: (input) => validate(input.trim() || old || ''),
+  });
+  return value === undefined ? undefined : value.trim() || old;
+}
+
+async function configure() {
+  if (process.platform !== 'win32') {
+    void vscode.window.showErrorMessage('Configure MCP in local Windows VS Code.');
+    return;
+  }
+  if (configuring) {
+    void vscode.window.showErrorMessage('MCP configuration is already open in this window.');
+    return;
+  }
+  configuring = true;
+  try {
+    const previous = await readCredentials();
+    const credentials = {};
+    const required = (value) => value ? undefined : 'This field is required.';
+    for (const field of JIRA_FIELDS) {
+      const value = await promptCredential(field, previous, required);
+      if (value === undefined) return;
+      credentials[field[0]] = value;
+    }
+
+    const withZephyr = 'Configure Zephyr';
+    const zephyr = await vscode.window.showQuickPick([withZephyr, 'Disable Zephyr'], {
+      title: 'Zephyr Squad (optional)',
+      ignoreFocusOut: true,
+    });
+    if (zephyr === undefined) return;
+    for (const field of ZEPHYR_FIELDS) {
+      const value = zephyr === withZephyr ? await promptCredential(field, previous, required) : '';
+      if (value === undefined) return;
+      credentials[field[0]] = value;
+    }
+
+    const token = await promptCredential([HTTP_TOKEN, 'MCP HTTP bearer token', true], previous, (value) =>
+      validHttpToken(value) ? undefined : 'Enter a token of at least 32 ASCII characters without spaces.'
+    );
+    if (token === undefined) return;
+    credentials[HTTP_TOKEN] = token;
+    await secrets.store(CREDENTIALS_KEY, JSON.stringify(credentials));
+    reportedConfiguration = false;
+    void vscode.window.showInformationMessage(
+      'MCP configuration saved. If the server is already running, restart it from the VS Code window that started it.'
+    );
+  } catch {
+    output.appendLine('Unable to read or save MCP credentials in VS Code SecretStorage.');
+    void vscode.window.showErrorMessage('Unable to configure MCP credentials. Check VS Code SecretStorage and try again.');
+    return;
+  } finally {
+    configuring = false;
+  }
+  await ensureServer();
 }
 
 function isHealthy(port) {
@@ -41,6 +141,23 @@ function isHealthy(port) {
   });
 }
 
+async function showServerStatus() {
+  if (process.platform !== 'win32') {
+    void vscode.window.showInformationMessage('MCP server status is available in local Windows VS Code.');
+    return;
+  }
+  const { port } = getSettings();
+  const healthy = await isHealthy(port);
+  const owned = child && child.exitCode === null && child.signalCode === null;
+  const endpoint = `http://127.0.0.1:${port}/health`;
+  const status = `${endpoint}: ${healthy ? 'Healthy' : 'Not healthy'}.`;
+  const ownership = owned ? 'This VS Code window owns a running server process.'
+    : 'This VS Code window does not own a running server process.';
+  const message = `${status} ${ownership}`;
+  if (healthy) void vscode.window.showInformationMessage(message);
+  else void vscode.window.showWarningMessage(message);
+}
+
 function ensureServer() {
   if (!ensuring) {
     ensuring = startServer().finally(() => { ensuring = undefined; });
@@ -51,36 +168,45 @@ function ensureServer() {
 async function startServer() {
   if (stopping || process.platform !== 'win32') return;
   const settings = getSettings();
-  if (!settings.directory) {
-    output.appendLine(`Set ${EXTENSION_NAME}.serverDirectory to the local MCP folder.`);
-    return;
-  }
-
-  const installedScript = path.join(
-    settings.directory, 'node_modules', '@wwilson414', 'private-atlassian-mcp', 'private-atlassian-mcp.js'
-  );
-  const script = fs.existsSync(installedScript)
-    ? installedScript
-    : path.join(settings.directory, 'private-atlassian-mcp.js');
-  if (!fs.existsSync(script)) {
-    output.appendLine(`MCP server script not found. Checked ${installedScript} and ${script}.`);
+  if (!fs.existsSync(serverScript)) {
+    output.appendLine(`MCP server script not found: ${serverScript}.`);
     return;
   }
   const healthy = await isHealthy(settings.port);
   if (stopping || deactivated) return;
   if (healthy || (child && child.exitCode === null && child.signalCode === null)) return child;
 
+  let credentials;
+  try {
+    credentials = await readCredentials();
+  } catch {
+    if (!reportedConfiguration) {
+      output.appendLine('Unable to read MCP credentials from VS Code SecretStorage.');
+      reportedConfiguration = true;
+    }
+    return;
+  }
+  if (stopping || deactivated) return;
+  if (!credentials) {
+    if (!reportedConfiguration) {
+      output.appendLine(`Run ${EXTENSION_NAME}: Configure MCP before starting the server.`);
+      reportedConfiguration = true;
+    }
+    return;
+  }
+  reportedConfiguration = false;
   const env = {
     ...process.env,
+    ...credentials,
+    MCP_DISABLE_ENV_FILE: '1',
     MCP_TRANSPORT: 'http',
     MCP_HTTP_PORT: String(settings.port),
   };
-  const envFile = path.join(settings.directory, '.env');
-  if (!env.MCP_ENV_FILE && fs.existsSync(envFile)) env.MCP_ENV_FILE = envFile;
+  delete env.MCP_ENV_FILE;
 
   output.appendLine(`Starting local HTTP MCP server on port ${settings.port}.`);
-  const processHandle = spawn(settings.nodePath, [script], {
-    cwd: settings.directory,
+  const processHandle = spawn(settings.nodePath, [serverScript], {
+    cwd: path.dirname(serverScript),
     env,
     stdio: ['ignore', 'ignore', 'pipe'],
     windowsHide: true,
@@ -168,10 +294,17 @@ async function restartServer() {
 
 function activate(context) {
   deactivated = false;
+  reportedConfiguration = false;
+  secrets = context.secrets;
+  serverScript = context.asAbsolutePath(context.extensionMode === vscode.ExtensionMode.Development
+    ? path.join('..', SERVER_FILE)
+    : path.join('server', SERVER_FILE));
   output = vscode.window.createOutputChannel(EXTENSION_NAME);
   context.subscriptions.push(output);
 
   context.subscriptions.push(
+    vscode.commands.registerCommand(`${EXTENSION_NAME}.configure`, configure),
+    vscode.commands.registerCommand(`${EXTENSION_NAME}.status`, showServerStatus),
     vscode.commands.registerCommand(`${EXTENSION_NAME}.start`, () => ensureServer()),
     vscode.commands.registerCommand(`${EXTENSION_NAME}.stop`, () => {
       if (stopping || restarting) {

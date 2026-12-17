@@ -1063,6 +1063,27 @@ test('reports a missing explicitly configured .env file', async (t) => {
   assert.match(result.stderr, /ENOENT.*missing\.env/);
 });
 
+test('managed configuration starts without loading an env file', async (t) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'private-atlassian-mcp-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const client = new Client({ name: 'managed-config-test', version: '1.0.0' });
+  try {
+    await client.connect(new StdioClientTransport({
+      command: process.execPath,
+      args: [serverFile],
+      env: {
+        ...testEnv,
+        MCP_TRANSPORT: 'stdio',
+        MCP_ENV_FILE: path.join(directory, 'missing.env'),
+        MCP_DISABLE_ENV_FILE: '1',
+      },
+    }));
+    assert.equal(client.getServerVersion()?.name, 'private-atlassian-mcp');
+  } finally {
+    await client.close();
+  }
+});
+
 test('HTTP transport reads an external .env and preserves tool behavior', async (t) => {
   const port = await availablePort();
   const token = 'test-token-with-at-least-thirty-two-bytes';

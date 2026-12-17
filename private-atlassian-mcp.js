@@ -61,6 +61,7 @@ const CTV_STAGE_IDS = {
 
 function getEnv() {
   const env = { ...process.env };
+  if (env.MCP_DISABLE_ENV_FILE === '1') return env;
   const envFile = env.MCP_ENV_FILE || ENV_FILE_PATH;
   if (env.MCP_ENV_FILE || fs.existsSync(envFile)) {
     const lines = fs.readFileSync(envFile, 'utf8').split(/\r?\n/);

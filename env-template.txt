@@ -1,0 +1,14 @@
+# Save a copy as .env and fill in your own credentials. Do not commit .env.
+JIRA_EMAIL=
+JIRA_API_TOKEN=
+USER_ACCOUNT_ID=
+ZEPHYR_ACCESS_KEY=
+ZEPHYR_SECRET_KEY=
+
+# Required in HTTP mode (the VS Code extension). Use a random secret of at
+# least 32 bytes and configure your MCP client to use the same bearer token.
+MCP_HTTP_TOKEN=
+
+# Optional for manual HTTP launches; defaults to 3000.
+# For the extension, use the private-atlassian-mcp.port setting.
+# MCP_HTTP_PORT=3000

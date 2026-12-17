@@ -19,36 +19,25 @@ and affected client URLs together.
 
 ## 1. Prepare the Windows host
 
-Follow the [fixed-directory install](./README.md#install-to-a-fixed-directory-for-the-vs-code-extension)
-on Windows. Create [`.env`](./README.md#configuration) in `$mcpHome` and set
-`MCP_HTTP_TOKEN` using the [HTTP setup](./README.md#http-mode-for-local-and-remote-ssh-copilot).
+Follow [Install from GitHub Releases](./README.md#install-from-github-releases)
+on Windows. Run **private-atlassian-mcp: Configure MCP** in local
+VS Code and enter your credentials and [HTTP bearer token](./README.md#http-mode-for-local-and-remote-ssh-copilot).
 
 Do not put the token in a repository, synchronized settings, or chat. If it has been exposed, generate a new token and update both sides.
 
-Install the **private-atlassian-mcp-httpserver** VSIX from the same release in
-**local Windows VS Code**. This extension starts the HTTP server from the
-installed `.tgz`; it does not contain the MCP server itself.
-If upgrading, follow the [extension migration steps](./vscode-extension/README.md#migrate-from-a-previous-extension).
+Install the **private-atlassian-mcp** VSIX in **local Windows
+VS Code**. The VSIX contains the server and its dependencies.
+For subsequent updates, follow [Install updates](./vscode-extension/README.md#install-updates).
 Confirm that it appears under **Local - Installed**, not only under the SSH host.
-In local Windows User Settings JSON, set `serverDirectory` to the same `$mcpHome`
-used in the install command. This is the parent folder containing `.env` and
-`node_modules`, **not** the `.tgz` file and not the package folder inside
-`node_modules`:
-
-```json
-{
-  "private-atlassian-mcp-httpserver.serverDirectory": "C:\\Users\\<WindowsUser>\\.copilot\\mcp\\private-atlassian-mcp"
-}
-```
-
-Merge that setting into the existing `{}` in User Settings JSON; do not replace
-other settings. After local Windows VS Code starts, the extension finds the npm
-package under `$mcpHome\node_modules`, sets `MCP_ENV_FILE` to `$mcpHome\.env`,
-starts the HTTP MCP, and monitors its health. When the VS Code extension host
-exits, it stops the MCP process it started. View logs in the Output panel under
-**private-atlassian-mcp-httpserver**.
+After configuration, the extension launches the bundled server and monitors its
+health. When the extension host exits, it stops the MCP process it started.
+View logs in the Output panel under
+**private-atlassian-mcp**.
 
 Check local health:
+
+Run **private-atlassian-mcp: Show Local HTTP Server Status** in local
+Windows VS Code, or use PowerShell:
 
 ```powershell
 Invoke-RestMethod http://127.0.0.1:3000/health
@@ -56,7 +45,10 @@ Invoke-RestMethod http://127.0.0.1:3000/health
 
 For remote-only use, no Windows Copilot MCP entry is needed. To use the same
 server from Windows Copilot as well, add the [local HTTP entry](./README.md#local-http-configuration).
-Do not start a second MCP process with `npx`.
+That section also explains how to open the local `mcp-config.json` quickly.
+The plugin does not add this connection automatically. Do not manually start
+a second MCP process. Local Copilot uses `/mcp`, not `/health`; a successful
+health check does not validate its bearer token.
 
 ## 2. Configure the SSH reverse tunnel
 
@@ -66,10 +58,19 @@ Prefer a dedicated tunnel when multiple VS Code windows connect to the same host
 
 1. In `%USERPROFILE%\.ssh\config`, keep the normal SSH host aliases and key settings, but remove the MCP `RemoteForward` from the entries the task will manage. Existing SSH connections retain their listeners until they disconnect. Stop any previous per-host tunnel tasks before starting the consolidated task.
 2. Verify each alias can connect with public-key authentication without prompts and that its host key is already trusted. Create `%USERPROFILE%\.ssh\private-atlassian-mcp-hosts.txt` with one SSH alias or IPv4 address per remote host. Blank lines and lines beginning with `#` are ignored. Do not include passwords or tokens.
-3. Create one Windows scheduled task running as the same Windows user, triggered at logon. Set the program to `C:\Windows\System32\wscript.exe` and the arguments to the absolute paths below, substituting your actual install prefix (`C:\path\to\mcp-home`), Node.js, user, and SSH executable paths:
+3. Extract the SSH helper scripts from the downloaded VSIX to a stable location outside the extension install directory, so extension updates do not break the scheduled task:
+
+   ```powershell
+   $vsix = 'C:\path\to\downloaded-extension.vsix'
+   $mcpHome = Join-Path $HOME '.copilot\mcp\private-atlassian-mcp'
+   New-Item -ItemType Directory -Force -Path $mcpHome | Out-Null
+   tar.exe -xf $vsix -C $mcpHome --strip-components 2 extension/server/start-ssh-tunnels.js extension/server/start-ssh-tunnels-hidden.vbs
+   ```
+
+4. Create one Windows scheduled task running as the same Windows user, triggered at logon. Set the program to `C:\Windows\System32\wscript.exe` and the arguments to the absolute paths below, substituting your actual paths:
 
    ```text
-   "C:\path\to\mcp-home\node_modules\@wwilson414\private-atlassian-mcp\start-ssh-tunnels-hidden.vbs" "C:\Program Files\nodejs\node.exe" "C:\path\to\mcp-home\node_modules\@wwilson414\private-atlassian-mcp\start-ssh-tunnels.js" "C:\Users\<WindowsUser>\.ssh\private-atlassian-mcp-hosts.txt" "C:\Windows\System32\OpenSSH\ssh.exe"
+   "C:\Users\<WindowsUser>\.copilot\mcp\private-atlassian-mcp\start-ssh-tunnels-hidden.vbs" "C:\Program Files\nodejs\node.exe" "C:\Users\<WindowsUser>\.copilot\mcp\private-atlassian-mcp\start-ssh-tunnels.js" "C:\Users\<WindowsUser>\.ssh\private-atlassian-mcp-hosts.txt" "C:\Windows\System32\OpenSSH\ssh.exe"
    ```
 
    The wrapper keeps the Node.js console hidden and waits for it to exit, so Task Scheduler tracks and can restart the supervisor. Set the task to run only when the user is logged on, remove the execution time limit, and select **Do not start a new instance**. Start the task once to use it immediately. Check Task Scheduler's last run result if the wrapper cannot launch Node.js.
@@ -106,7 +107,10 @@ Create or edit the native Copilot configuration for the **remote harness user**:
 - `$COPILOT_HOME/mcp-config.json` if `COPILOT_HOME` is set
 - Otherwise, `~/.copilot/mcp-config.json`
 
-If the Remote-SSH Copilot harness runs as `root`, the default path is `/root/.copilot/mcp-config.json`. This is not VS Code `settings.json` or the legacy `.vscode/mcp.json`. Merge this server entry into any existing `mcpServers` object; do not overwrite other entries:
+If the Remote-SSH Copilot harness runs as `root`, the default path is `/root/.copilot/mcp-config.json`. This is not VS Code `settings.json`. Merge this server entry into any existing `mcpServers` object; do not overwrite other entries:
+
+This remote file is separate from the Windows user's `mcp-config.json`. Configure
+both only if you want both local and remote Copilot to use the server.
 
 ```json
 {
@@ -132,7 +136,7 @@ chmod 600 ~/.copilot/mcp-config.json
 
 ## 4. Provide the access token remotely
 
-`${ATLASSIAN_MCP_HTTP_TOKEN}` must resolve in the **remote Copilot harness process environment** and must match `MCP_HTTP_TOKEN` in the Windows `.env`. It is not a literal token value.
+`${ATLASSIAN_MCP_HTTP_TOKEN}` must resolve in the **remote Copilot harness process environment** and must match the HTTP bearer token you entered in **Configure MCP** on Windows. It is not a literal token value.
 
 On a remote Linux host using Bash, one option is to store the token in a file readable only by the current user and source it from `~/.bashrc`:
 
@@ -177,9 +181,9 @@ Verify in this order:
 
 Common causes:
 
-- **Local health check fails:** Ensure the local VS Code UI extension is enabled, `serverDirectory` points to the npm install prefix containing `.env`, and check the extension Output channel.
+- **Local health check fails:** Ensure the local VS Code UI extension is enabled, Node.js is available, and **Configure MCP** has been completed. Check the extension Output channel.
 - **Windows works, remote health check fails:** Check that the SSH `Host` entry for the current connection has the correct `RemoteForward`, and that the SSH server permits forwarding.
-- **Health check works, Copilot authentication fails:** Ensure the token exists in the remote harness environment and exactly matches Windows `MCP_HTTP_TOKEN`. `/health` does not test authentication.
+- **Health check works, Copilot authentication fails:** Ensure the token exists in the remote harness environment and exactly matches the token entered in **Configure MCP**. `/health` does not test authentication.
 - **Tools are missing or calls fail:** Check the `mcp-config.json` path and JSON format used by the remote harness, then restart the Copilot session.
 
 This setup depends on Windows VS Code and the Remote-SSH connection remaining available. Closing VS Code or disconnecting SSH can make the MCP service or tunnel unavailable.

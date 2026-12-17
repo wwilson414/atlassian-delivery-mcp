@@ -11,95 +11,53 @@ This MCP server connects Jira Cloud, Confluence Cloud, and Zephyr Squad Cloud. I
 
 ## Install from GitHub Releases
 
-Choose a deployment based on where Copilot will use the MCP:
-
-| Scenario | Windows setup | Copilot configuration |
-| -------- | ------------- | --------------------- |
-| Local only | Start a local stdio process with `npx`; no VSIX required | Configure [local stdio](#local-stdio-configuration) in Windows |
-| Remote only | Follow the [Remote-SSH deployment guide](./REMOTE-SSH-SETUP.md) | Configure [remote HTTP](./REMOTE-SSH-SETUP.md#3-configure-copilot-mcp-on-the-remote-host) on the SSH host; no local Copilot MCP entry is required |
-| Local and remote | Use the same Windows server and SSH tunnel as remote-only | Configure [local HTTP](#local-http-configuration) in Windows and [remote HTTP](./REMOTE-SSH-SETUP.md#3-configure-copilot-mcp-on-the-remote-host) on the SSH host |
-
-In both HTTP scenarios, the `private-atlassian-mcp-httpserver` VS Code extension
-starts and monitors one HTTP server on Windows. The local and remote Copilot
-clients connect to that same server through different URLs.
-`private-atlassian-mcp-httpserver.serverDirectory` belongs in **local Windows
-VS Code User Settings**, not in `mcp-config.json`.
-
-### Run directly with npx (local stdio only)
-
-**This setup is for local Copilot only.** Copilot launches the MCP process on
-the same machine and communicates over stdio. This command does not start an
-HTTP listener, so a Remote-SSH Copilot session cannot use it to connect back to
-Windows. For that setup, follow the [Remote-SSH deployment guide](./REMOTE-SSH-SETUP.md).
-
-Pass the versioned GitHub Release tarball URL to `npx`.
-There is no separate install step or npm login. `npx` downloads the tarball and
-dependencies into the npm cache; it does not install them under a fixed
-`serverDirectory`. Store your credentials in a local [`.env` file](#configuration)
-and set its path before starting the server. Replace `<release-tarball-url>`
-with the download URL for `private-atlassian-mcp-<version>.tgz`:
-
-```powershell
-$env:MCP_ENV_FILE = 'C:\path\to\mcp-home\.env'
-npx --yes '<release-tarball-url>'
-```
-
-### Install to a fixed directory for the VS Code extension
-
-The companion VS Code extension does not search the `npx` cache. Install the
-tarball to a fixed directory before [configuring the extension](./REMOTE-SSH-SETUP.md#1-prepare-the-windows-host).
-
-Copy the `.tgz` download URL from
+Install `private-atlassian-mcp-v<version>.vsix` from
 [GitHub Releases](https://github.com/wwilson414/private-atlassian-mcp/releases)
-into `$packageUrl` below. New releases name this file `private-atlassian-mcp-<version>.tgz`.
-No npm login is required:
+in **local Windows VS Code** with **Extensions: Install from VSIX...**. The VSIX
+includes the MCP server and its npm dependencies. Install Node.js separately;
+no separate server package or `npm install` is needed.
 
-```powershell
-$packageUrl = '<release-tarball-url>'
-$mcpHome = Join-Path $HOME '.copilot\mcp\private-atlassian-mcp'
-$packageName = ([uri]$packageUrl).Segments[-1]
-$package = Join-Path $HOME "Downloads\$packageName"
-New-Item -ItemType Directory -Force -Path $mcpHome | Out-Null
-Invoke-WebRequest $packageUrl -OutFile $package
-npm install --prefix $mcpHome $package
-```
+In local Windows VS Code, run **private-atlassian-mcp: Configure MCP**
+from the Command Palette. The extension saves credentials in VS Code
+SecretStorage and starts the bundled server. The extension does not read `.env`.
+Installing and configuring the extension does not connect Copilot automatically;
+local Copilot also needs the [local HTTP entry](#local-http-configuration).
 
-`--prefix` is the install destination, not the `.tgz` path. After installation,
-the MCP script is under
-`$mcpHome\node_modules\@wwilson414\private-atlassian-mcp`; keep `.env` directly
-in `$mcpHome` (alongside `node_modules`), not inside the package directory. If
-migrating from a ZIP or source checkout, copy your existing `.env` there.
-To upgrade, download a newer `.tgz`, run
-`npm install --prefix $mcpHome $package` again, and restart the server.
-If upgrading from the old npm package name, you can reuse your existing
-`$mcpHome` and `.env`. Update any launcher or scheduled task that points into
-the old package directory. If you also use the VS Code extension, follow its
-[migration steps](./vscode-extension/README.md#migrate-from-a-previous-extension).
+Use **private-atlassian-mcp: Show Local HTTP Server Status** to
+check local HTTP health and process ownership. This does not verify the bearer
+token or Atlassian access.
+
+For subsequent updates, install the newer VSIX in the same VS Code profile and
+reload the window. Saved credentials are reused; no uninstall is needed.
+
+Choose a connection based on where Copilot runs:
+
+| Scenario | Copilot configuration |
+| -------- | --------------------- |
+| Local only | Configure [local HTTP](#local-http-configuration) on Windows |
+| Remote only | Follow the [Remote-SSH deployment guide](./REMOTE-SSH-SETUP.md); no Windows Copilot entry is needed |
+| Local and remote | Configure [local HTTP](#local-http-configuration) and [remote HTTP](./REMOTE-SSH-SETUP.md#3-configure-copilot-mcp-on-the-remote-host) against the same Windows server |
 
 ## Releases
 
 Pushing a new tag in `v<major>.<minor>.<patch>` format runs CI on Ubuntu and
-Windows. If both test jobs pass, CI creates a public GitHub Release with the npm
-tarball and the companion VSIX:
-
-- `private-atlassian-mcp-<version>.tgz`: the MCP server package.
-- `private-atlassian-mcp-httpserver-v<version>.vsix`: the Windows VS Code extension that launches and monitors the MCP server in HTTP mode.
-
-CI takes both versions from the tag. For every release, it builds the VSIX with
-`vsce` from the extension source at that tag. It does not reuse a prebuilt VSIX
-or publish to an npm registry. Branch pushes, pull requests, and manual CI runs
-only run tests.
+Windows. Each test job checks syntax, runs tests, and builds the standalone VSIX.
+If both jobs pass, CI publishes a single release attachment,
+`private-atlassian-mcp-v<version>.vsix`. The tag sets the version
+for both the extension and the bundled server. The workflow does not publish
+a separate npm tarball or push to an npm registry. Branch pushes, pull requests,
+and manual CI runs validate tests and packaging without publishing.
 
 After committing the changes, push a new version tag:
 
 ```powershell
 git push origin HEAD
-git tag v1.0.1
-git push origin v1.0.1
+git tag v1.0.0
+git push origin v1.0.0
 ```
 
-The generated VSIX is a separate release attachment, not a file committed to Git
-or included in the npm tarball. The tarball also excludes `.env` and `node_modules`.
+The generated VSIX is not committed to Git. It includes production dependencies,
+but does not include credentials, `.env`, or the Node.js runtime.
 
 If the release job fails for a transient reason, rerun the failed jobs. If a
 workflow fix is needed, push a new version tag on the fix; rerunning the old tag
@@ -112,32 +70,19 @@ Install dependencies and run the integration tests with mocked Atlassian respons
 ```powershell
 npm install
 npm test
-npm pack --dry-run
+npm run package:vsix
 ```
 
 ## Configuration
 
-Create a `.env` file at the npm install prefix, or beside
-`private-atlassian-mcp.js` when running from a source checkout:
+For the VSIX, use the [extension configuration command](./vscode-extension/README.md#configure).
+For a standalone source checkout, copy [env-template.txt](./env-template.txt)
+to `.env` beside `private-atlassian-mcp.js` and fill in your credentials.
 
-```dotenv
-JIRA_EMAIL=your-jira-email
-JIRA_API_TOKEN=your-jira-api-token
-USER_ACCOUNT_ID=your-atlassian-account-id
-ZEPHYR_ACCESS_KEY=your-zephyr-access-key
-ZEPHYR_SECRET_KEY=your-zephyr-secret-key
-# Required only when using HTTP mode; generate a random value of at least 32 bytes.
-MCP_HTTP_TOKEN=replace-with-a-random-secret-at-least-32-bytes
-# Optional HTTP port; defaults to 3000.
-MCP_HTTP_PORT=3000
-```
-
-For manual npm or npx launches, set `MCP_ENV_FILE` to the absolute path of this
-file. The VS Code extension sets it automatically from `serverDirectory` when
-that directory contains `.env`, unless the process already has `MCP_ENV_FILE`.
-If explicitly set, the file must exist. Otherwise the server looks for `.env`
-beside its script. You can also provide credentials entirely through environment
-variables, which take precedence over file values. Do not commit credentials.
+Set `MCP_ENV_FILE` to an absolute path to override the default location. If
+explicitly set, the file must exist. You can also provide credentials entirely
+through environment variables, which take precedence over file values.
+Do not commit credentials or place `.env` inside the extension directory.
 
 Confluence uses the same `JIRA_EMAIL` and `JIRA_API_TOKEN` as Jira; no additional credentials are required. The account must have the necessary Confluence access and space permissions.
 
@@ -145,32 +90,31 @@ All content written to Jiraâ€”summaries, descriptions, comments, and test stepsâ
 
 ## Running
 
-From a terminal, run the installed command in stdio mode:
+To run from a source checkout without the extension, install dependencies
+with `npm install` and launch in stdio mode:
 
 ```powershell
-$env:MCP_ENV_FILE = Join-Path $mcpHome '.env'
-& (Join-Path $mcpHome 'node_modules\.bin\private-atlassian-mcp.cmd')
+node .\private-atlassian-mcp.js
 ```
-
-For a source checkout, run `node private-atlassian-mcp.js` after installing dependencies.
 
 ### HTTP mode for local and Remote-SSH Copilot
 
 HTTP mode uses MCP Streamable HTTP and listens only on `127.0.0.1`.
-Generate a random token and save it as `MCP_HTTP_TOKEN` in the Windows server's `.env`:
+Generate a random token locally:
 
 ```powershell
 node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
 ```
 
-Use the [Windows VS Code extension](./REMOTE-SSH-SETUP.md#1-prepare-the-windows-host)
-for automatic startup. To run the server manually **instead**, set
-`MCP_TRANSPORT` and run the installed command:
+Enter the token in **Configure MCP** for automatic startup with the
+[Windows VS Code extension](./REMOTE-SSH-SETUP.md#1-prepare-the-windows-host).
+To run the server manually **instead** from a source checkout, save the token as
+`MCP_HTTP_TOKEN` in your standalone `.env`, set `MCP_TRANSPORT`, and run the server:
 
 ```powershell
-$env:MCP_ENV_FILE = Join-Path $mcpHome '.env'
+$env:MCP_ENV_FILE = 'C:\path\to\.env'
 $env:MCP_TRANSPORT = "http"
-& (Join-Path $mcpHome 'node_modules\.bin\private-atlassian-mcp.cmd')
+node .\private-atlassian-mcp.js
 ```
 
 #### Local HTTP configuration
@@ -178,6 +122,19 @@ $env:MCP_TRANSPORT = "http"
 On Windows, merge this entry into the `mcpServers` object in the local Copilot
 user configuration: `%COPILOT_HOME%\mcp-config.json` if `COPILOT_HOME` is set,
 otherwise `%USERPROFILE%\.copilot\mcp-config.json`.
+
+In **local Windows VS Code**, press **Ctrl+P**, paste the absolute path to
+`mcp-config.json`, and press **Enter**. There is no default dedicated shortcut
+for this file. Alternatively, open it from a local PowerShell terminal:
+
+```powershell
+$copilotHome = if ($env:COPILOT_HOME) { $env:COPILOT_HOME } else { Join-Path $HOME '.copilot' }
+code --reuse-window (Join-Path $copilotHome 'mcp-config.json')
+```
+
+If `code` is not on `PATH`, use `notepad` instead of `code --reuse-window`.
+If the file does not exist, create its parent directory before saving it.
+Merge the following entry without deleting existing MCP servers:
 
 ```json
 {
@@ -193,20 +150,24 @@ otherwise `%USERPROFILE%\.copilot\mcp-config.json`.
 }
 ```
 
-Replace `REPLACE_WITH_HTTP_TOKEN` locally with the exact value of
-`MCP_HTTP_TOKEN` in the Windows server's `.env`, keeping `Bearer ` before it.
+Replace `REPLACE_WITH_HTTP_TOKEN` locally with the token entered in **Configure
+MCP** (or `MCP_HTTP_TOKEN` for a standalone server), keeping `Bearer ` before it.
 This writes the token in plaintext: restrict access to the file, do not commit,
 share, or sync it, and prefer an environment-variable reference such as
 `Bearer ${MCP_HTTP_TOKEN}` if the local Copilot process can inherit that variable.
-The server's `.env` is not automatically loaded by the Copilot client. HTTP
-entries use `headers`, not `env.MCP_ENV_FILE`.
+The Copilot client cannot read the extension's SecretStorage. HTTP entries use
+`headers`, not `env.MCP_ENV_FILE`.
+
+If the extension's `port` setting differs from 3000, update the URL to match.
+After saving, reload VS Code and verify a read-only MCP tool call from local
+Copilot. `/health` only checks reachability; Copilot must connect to `/mcp`.
 
 If you also use Copilot over SSH, keep this local entry and follow the
 [remote deployment steps](./REMOTE-SSH-SETUP.md#2-configure-the-ssh-reverse-tunnel).
 
 ### Local stdio configuration
 
-For the alternative stdio setup, add the server to the local Copilot user's
+For the alternative stdio setup from a source checkout, add the server to the local Copilot user's
 `%COPILOT_HOME%\mcp-config.json`, or `%USERPROFILE%\.copilot\mcp-config.json`
 if `COPILOT_HOME` is unset. This starts a separate MCP process; it is not needed
 when local Copilot uses the shared HTTP server:
@@ -216,10 +177,9 @@ when local Copilot uses the shared HTTP server:
   "mcpServers": {
     "private-atlassian-mcp": {
       "type": "stdio",
-      "command": "npx",
+      "command": "node",
       "args": [
-        "--yes",
-        "<release-tarball-url>"
+        "C:\\path\\to\\private-atlassian-mcp\\private-atlassian-mcp.js"
       ],
       "env": {
         "MCP_ENV_FILE": "C:\\path\\to\\mcp-home\\.env"
@@ -229,11 +189,8 @@ when local Copilot uses the shared HTTP server:
 }
 ```
 
-Replace `MCP_ENV_FILE` with your local `.env` path, not the credentials themselves.
-Replace `<release-tarball-url>` with the `.tgz` URL from your chosen GitHub Release.
-For a fixed install, use `"command": "node"` and set `args` to the installed
-script path, for example
-`["C:\\path\\to\\mcp-home\\node_modules\\@wwilson414\\private-atlassian-mcp\\private-atlassian-mcp.js"]`.
+Replace both paths with your actual paths. Put credentials in `.env`, not in the
+Copilot configuration.
 After saving, start the server from the MCP servers view or reload the VS Code window.
 
 ## Available tools
