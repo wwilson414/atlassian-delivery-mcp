@@ -27,7 +27,7 @@ try {
   for (const file of ['extension.js', 'README.md']) {
     fs.copyFileSync(path.join(__dirname, file), path.join(stage, file));
   }
-  for (const file of [server.main, 'start-http.ps1', 'start-ssh-tunnels.js', 'start-ssh-tunnels-hidden.vbs']) {
+  for (const file of [server.main, 'start-http.ps1', 'start-ssh-tunnels.js', 'start-ssh-tunnels.ps1', 'start-ssh-tunnels-hidden.vbs']) {
     fs.copyFileSync(path.join(root, file), path.join(serverDirectory, file));
   }
   fs.writeFileSync(path.join(stage, 'package.json'), JSON.stringify({ ...extension, version }, null, 2));

@@ -11,6 +11,7 @@
     "private-atlassian-mcp.js",
     "start-http.ps1",
     "start-ssh-tunnels.js",
+    "start-ssh-tunnels.ps1",
     "start-ssh-tunnels-hidden.vbs",
     "REMOTE-SSH-SETUP.md",
     "vscode-extension/README.md"

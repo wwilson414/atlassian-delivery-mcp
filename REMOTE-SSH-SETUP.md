@@ -64,16 +64,16 @@ Prefer a dedicated tunnel when multiple VS Code windows connect to the same host
    $vsix = 'C:\path\to\downloaded-extension.vsix'
    $mcpHome = Join-Path $HOME '.copilot\mcp\private-atlassian-mcp'
    New-Item -ItemType Directory -Force -Path $mcpHome | Out-Null
-   tar.exe -xf $vsix -C $mcpHome --strip-components 2 extension/server/start-ssh-tunnels.js extension/server/start-ssh-tunnels-hidden.vbs
+   tar.exe -xf $vsix -C $mcpHome --strip-components 2 extension/server/start-ssh-tunnels.js extension/server/start-ssh-tunnels.ps1 extension/server/start-ssh-tunnels-hidden.vbs
    ```
 
-4. Create one Windows scheduled task running as the same Windows user, triggered at logon. Set the program to `C:\Windows\System32\wscript.exe` and the arguments to the absolute paths below, substituting your actual paths:
+4. Create one Windows scheduled task running as the same Windows user, triggered at logon. If upgrading an existing task, replace its action rather than creating a second task. Set the program to `C:\Windows\System32\wscript.exe` and the arguments to the absolute paths below, substituting your actual paths:
 
    ```text
-   "C:\Users\<WindowsUser>\.copilot\mcp\private-atlassian-mcp\start-ssh-tunnels-hidden.vbs" "C:\Program Files\nodejs\node.exe" "C:\Users\<WindowsUser>\.copilot\mcp\private-atlassian-mcp\start-ssh-tunnels.js" "C:\Users\<WindowsUser>\.ssh\private-atlassian-mcp-hosts.txt" "C:\Windows\System32\OpenSSH\ssh.exe"
+   //B "C:\Users\<WindowsUser>\.copilot\mcp\private-atlassian-mcp\start-ssh-tunnels-hidden.vbs" "C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -WindowStyle Hidden -File "C:\Users\<WindowsUser>\.copilot\mcp\private-atlassian-mcp\start-ssh-tunnels.ps1" -NodePath "C:\Program Files\nodejs\node.exe" -HostsFile "C:\Users\<WindowsUser>\.ssh\private-atlassian-mcp-hosts.txt" -SshPath "C:\Windows\System32\OpenSSH\ssh.exe"
    ```
 
-   The wrapper keeps the Node.js console hidden and waits for it to exit, so Task Scheduler tracks and can restart the supervisor. Set the task to run only when the user is logged on, remove the execution time limit, and select **Do not start a new instance**. Start the task once to use it immediately. Check Task Scheduler's last run result if the wrapper cannot launch Node.js.
+   The VBS wrapper starts PowerShell without displaying a console. The launcher locks the host list, cleans up matching legacy supervisors and their MCP tunnel children, and holds a Windows Job Object so that stopping the task closes its SSH processes. It does not stop regular Remote-SSH sessions or unidentified listeners. Use the same task for all launches; do not run the legacy launcher or Node.js supervisor separately. Set the task to run only when the user is logged on, remove the execution time limit, and select **Do not start a new instance**. Start the task once to use it immediately. For startup failures, check the last task result and the adjacent `private-atlassian-mcp-hosts.txt.launcher-error.log`.
 
 To add or remove a host later, edit only the host list. The task reapplies it within 30 seconds and retries each disconnected tunnel independently. A missing or malformed list does not tear down the last successfully loaded tunnels. Check the adjacent `private-atlassian-mcp-hosts.txt.status.json` for configuration errors and the last SSH exit per host. A process ID alone does not prove that the tunnel is connected; verify with `/health` below.
 
